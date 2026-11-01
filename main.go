@@ -12,6 +12,7 @@ import (
 	"github.com/jerr3n/rox/hoisting"
 	"github.com/jerr3n/rox/inlining"
 	"github.com/jerr3n/rox/simplify"
+	"github.com/jerr3n/rox/strip"
 	"github.com/jerr3n/rox/xfile"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -43,6 +44,7 @@ func main() {
 	//info := scope.Resolve(parsed)
 	wrap := flag.Bool("wrap", false, "keep every module in its own function instead of hoisting them into one scope")
 	inline := flag.Bool("inline", true, "inline calls to local functions after hoisting; -inline=false stops after hoisting")
+	stripNames := flag.Bool("strip", false, "rename every local to a short meaningless name so no source names survive")
 	output := flag.String("o", "", `file to write the output to, or "-" for stdout (default compiled_<entry> next to the entry, hoist_<entry> with -inline=false, or bundle_<entry> with -wrap)`)
 	flag.Parse()
 	entry := "main.luau"
@@ -58,6 +60,10 @@ func main() {
 			passes = append(passes, inlining.Inline, simplify.RemoveDead)
 			prefix = "compiled_"
 		}
+	}
+	if *stripNames {
+		// last, so it sees every name the other passes made up
+		passes = append(passes, strip.Locals)
 	}
 	out, err := bundling.Bundle(&xfile.Sourcemap{}, entry, logger, passes...)
 	if err != nil {

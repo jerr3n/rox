@@ -216,6 +216,12 @@ var keywords = map[string]TokenKind{
 	"while":    KeywordWhile,
 }
 
+// IsKeyword reports whether s is a reserved word that can't be a name.
+func IsKeyword(s string) bool {
+	_, ok := keywords[s]
+	return ok
+}
+
 var operators = map[string]TokenKind{
 	// Arithmetic operators
 	"+":  OpAdd,
