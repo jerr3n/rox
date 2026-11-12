@@ -6,6 +6,8 @@ import (
 	"github.com/jerr3n/rox/ast"
 )
 
+// rewriteReturns changes each return in body into an assignment to results.
+// It returns false for a shape that it cannot change.
 func rewriteReturns(body *ast.Block, shape returnShape, results []string) bool {
 	switch shape {
 	case returnsNone:
@@ -20,11 +22,19 @@ func rewriteReturns(body *ast.Block, shape returnShape, results []string) bool {
 	return false
 }
 
+// rewriteEarly first moves the statements after an early return into the other branches.
+// It then changes each return into an assignment.
 func rewriteEarly(body *ast.Block, results []string) {
 	sinkTails(body)
 	replaceReturns(body, results)
 }
 
+// sinkTails finds the first if statement in b with a branch that ends in a return.
+// It moves the statements after that if into each branch that does not end in a return.
+// It adds an else branch when there is no else branch.
+// The first branch gets the original statements. Each other branch gets a copy.
+// sinkTails then repeats the process in each branch.
+// After this, no statement runs after a return, so each return can become an assignment.
 func sinkTails(b *ast.Block) {
 	for i, st := range b.Stmts {
 		ifStmt, ok := st.(*ast.If)
@@ -59,6 +69,7 @@ func sinkTails(b *ast.Block) {
 	}
 }
 
+// endsInReturn reports whether the last statement of b is a return.
 func endsInReturn(b *ast.Block) bool {
 	if b == nil || len(b.Stmts) == 0 {
 		return false
@@ -67,6 +78,7 @@ func endsInReturn(b *ast.Block) bool {
 	return ok
 }
 
+// replaceReturns changes each return in b, and in the blocks inside b, into an assignment to results.
 func replaceReturns(b *ast.Block, results []string) {
 	if b == nil {
 		return
@@ -97,6 +109,8 @@ func replaceReturns(b *ast.Block, results []string) {
 	b.Stmts = out
 }
 
+// returnToAssign changes ret into "results = values".
+// A return with no values, or a caller that uses no results, gives no statement.
 func returnToAssign(ret *ast.Return, results []string) []ast.Stmt {
 	if len(results) == 0 || len(ret.Values) == 0 {
 		return nil
@@ -107,6 +121,7 @@ func returnToAssign(ret *ast.Return, results []string) []ast.Stmt {
 	}}
 }
 
+// branches returns the blocks of each branch of s, with the else block last.
 func branches(s *ast.If) []*ast.Block {
 	out := []*ast.Block{s.Then}
 	for _, ei := range s.ElseIfs {
@@ -118,6 +133,7 @@ func branches(s *ast.If) []*ast.Block {
 	return out
 }
 
+// anyBranchReturns reports whether a branch of s ends in a return.
 func anyBranchReturns(s *ast.If) bool {
 	for _, branch := range branches(s) {
 		if endsInReturn(branch) {

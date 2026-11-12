@@ -1,3 +1,4 @@
+// Package inlining replaces calls to local functions with a copy of the function body.
 package inlining
 
 import (
@@ -5,8 +6,13 @@ import (
 	"github.com/jerr3n/rox/scope"
 )
 
+// maxRounds is the maximum number of rounds in Inline.
 const maxRounds = 64
 
+// Inline replaces calls to candidate functions with their bodies.
+// It repeats until a round changes nothing, or until maxRounds rounds.
+// Inline does not remove the function declarations.
+// simplify.RemoveDead removes them when no code reads them.
 func Inline(block *ast.Block) *ast.Block {
 	for range maxRounds {
 		if !inlineOnce(block) {
@@ -16,6 +22,9 @@ func Inline(block *ast.Block) *ast.Block {
 	return block
 }
 
+// inlineOnce does one round of Inline and reports whether it changed something.
+// It does not go into the bodies of candidates.
+// Thus it does not change a body during the round that copies it.
 func inlineOnce(block *ast.Block) bool {
 	uniquify(block)
 	ix := scope.NewIndex(block)
@@ -44,6 +53,9 @@ func inlineOnce(block *ast.Block) bool {
 	return changed
 }
 
+// uniquify gives each declared local in block a name that no other symbol uses.
+// The globals keep their names.
+// After this, a name in a copied body cannot refer to a different symbol at the call site.
 func uniquify(block *ast.Block) {
 	ix := scope.NewIndex(block)
 	kept := map[string]bool{}

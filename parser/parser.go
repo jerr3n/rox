@@ -1,3 +1,4 @@
+// Package parser builds an ast.Block from the tokens of the lexer.
 package parser
 
 import (
@@ -14,16 +15,16 @@ import (
 	"go.uber.org/zap"
 )
 
-// binaryOp is how tightly a binary operator binds. An operator only joins
-// an expression if its left priority is above the current limit, and its
-// right side is parsed with right as the new limit. right < left makes it
-// right-associative, so 2^3^2 is 2^(3^2).
+// binaryOp gives the binding strength of a binary operator.
+// An operator joins an expression only if its left priority is more than the current limit.
+// The parser then reads the right side with right as the new limit.
+// When right is less than left, the operator is right-associative, so 2^3^2 is 2^(3^2).
 type binaryOp struct {
 	left, right int
 	op          ast.BinaryOp
 }
 
-// binaryOps uses Luau's priorities. Lowest binds loosest.
+// binaryOps uses the Luau priorities. The lowest number binds the most loosely.
 var binaryOps = map[lexer.TokenKind]binaryOp{
 	lexer.KeywordOr:  {1, 1, ast.OpOr},
 	lexer.KeywordAnd: {2, 2, ast.OpAnd},
@@ -35,7 +36,8 @@ var binaryOps = map[lexer.TokenKind]binaryOp{
 	lexer.OpGt: {3, 3, ast.OpGt},
 	lexer.OpGe: {3, 3, ast.OpGe},
 
-	lexer.OpConcat: {5, 4, ast.OpConcat}, // right-associative
+	// Concat is right-associative.
+	lexer.OpConcat: {5, 4, ast.OpConcat},
 
 	lexer.OpAdd: {6, 6, ast.OpAdd},
 	lexer.OpSub: {6, 6, ast.OpSub},
@@ -45,17 +47,20 @@ var binaryOps = map[lexer.TokenKind]binaryOp{
 	lexer.OpFloor: {7, 7, ast.OpFloorDiv},
 	lexer.OpMod:   {7, 7, ast.OpMod},
 
-	lexer.OpPow: {10, 9, ast.OpPow}, // right-associative
+	// Power is right-associative.
+	lexer.OpPow: {10, 9, ast.OpPow},
 }
 
-// unaryOps are the prefix operators. They all parse their operand with
-// unaryPriority as the limit, so -x^2 is -(x^2) but -x+1 is (-x)+1.
+// unaryOps are the prefix operators.
+// Each one parses its operand with unaryPriority as the limit.
+// Thus -x^2 is -(x^2), but -x+1 is (-x)+1.
 var unaryOps = map[lexer.TokenKind]ast.UnaryOp{
 	lexer.OpSub:      ast.OpNeg,
 	lexer.KeywordNot: ast.OpNot,
 	lexer.OpLen:      ast.OpLen,
 }
 
+// compoundOps maps each compound assignment token to its binary operator.
 var compoundOps = map[lexer.TokenKind]ast.BinaryOp{
 	lexer.OpCompoundAdd:    ast.OpAdd,
 	lexer.OpCompoundSub:    ast.OpSub,
@@ -67,8 +72,10 @@ var compoundOps = map[lexer.TokenKind]ast.BinaryOp{
 	lexer.OpCompoundConcat: ast.OpConcat,
 }
 
+// unaryPriority is more than all binary priorities except power.
 const unaryPriority = 8
 
+// isAssignable reports whether target can be on the left side of "=".
 func isAssignable(target ast.Expr) bool {
 	switch target.(type) {
 	case *ast.Ident, *ast.Field, *ast.Index:
@@ -78,16 +85,19 @@ func isAssignable(target ast.Expr) bool {
 	}
 }
 
-// Parser builds a block from tokens, as returned by lexer.Lexer. It stops at
-// the first error and logs it with the token it stopped on. logger may be nil.
+// Parser builds a block from tokens that lexer.Lexer returns.
+// It stops at the first error and logs the error with the token where it stopped.
+// logger can be nil.
 func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
 	logger.Debug("parse start", zap.Int("tokens", len(in)))
 	pos := 0
-	// prev TODO: generic.Pos() prev
+	// prev is the end offset of the last token that advance read.
+	// The parser uses it as the Stop of the node that it completes.
 	prev := 0
+	// The parse functions call each other, so they are declared first and set below.
 	var parseLocal func() (ast.Stmt, error)
 	var parseIf func() (ast.Stmt, error)
 	var parseWhile func() (ast.Stmt, error)
@@ -111,6 +121,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 	var dcodeStr func(str string) (string, error)
 	var parseName func() (*ast.Ident, error)
 	var parseLiteral func() (ast.Expr, error)
+	var parseInterp func(first lexer.Token) (ast.Expr, error)
 	var parsePrimary func() (ast.Expr, error)
 	var parseArgs func() ([]ast.Expr, util.Pos, error)
 	var parseSuffixed func() (ast.Expr, error)
@@ -124,13 +135,16 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 	peek = func() lexer.Token {
 		return in[pos]
 	}
+	// peekAt returns the token n positions ahead.
+	// After the end, it returns the last token, which is EOF.
 	peekAt = func(n int) lexer.Token {
-		// past the end, keep returning the last token, which is EOF
 		if pos+n >= len(in) {
 			return in[len(in)-1]
 		}
 		return in[pos+n]
 	}
+	// advance returns the current token and moves to the next token.
+	// It does not move past EOF.
 	advance = func() lexer.Token {
 		tok := in[pos]
 		if tok.Kind != lexer.TokenEOF {
@@ -139,6 +153,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		prev = int(tok.End)
 		return tok
 	}
+	// accept reads the current token only if it has the given kind.
+	// It reports whether it read the token.
 	accept = func(kind lexer.TokenKind) bool {
 		tok := peek()
 		if tok.Kind == kind {
@@ -147,6 +163,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return false
 	}
+	// expect reads the current token and returns an error if its kind is not kind.
 	expect = func(kind lexer.TokenKind) (*lexer.Token, error) {
 		tok := peek()
 		if tok.Kind != kind {
@@ -155,14 +172,18 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		res := advance()
 		return &res, nil
 	}
+	// spanOf returns the source range of tok.
 	spanOf = func(tok lexer.Token) ast.Span {
 		return ast.Span{
 			Start: tok.Pos,
 			Stop:  tok.End,
 		}
 	}
+	// dcodeStr decodes the source text of a string literal into its value.
+	// It applies the escapes in a quoted string.
+	// A long string has no escapes.
 	dcodeStr = func(str string) (string, error) {
-		mut := strings.Clone(str) // the mutable one we can easily mess with
+		mut := strings.Clone(str)
 		var out = []byte{}
 		if str[0] == '"' || str[0] == '\'' {
 			mut = mut[1 : len(mut)-1]
@@ -170,7 +191,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 				if mut[i] == '\x5c' {
 					switch mut[i+1] {
 					case 'n':
-						out = append(out, '\n') // bullcrap
+						out = append(out, '\n')
 						i++
 					case 't':
 						out = append(out, '\t')
@@ -247,7 +268,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 						out = utf8.AppendRune(out, rune(n))
 						i += 3 + end
 					default:
-						// unknown escapes like \q just keep the character, as Luau does
+						// Luau keeps the character after an unknown escape such as \q. This code does the same.
 						out = append(out, mut[i+1])
 						i++
 					}
@@ -257,11 +278,12 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			}
 			return string(out), nil
 		}
-		// long string: [==[ ... ]==]. The level is the number of = signs, and
-		// each bracket is that many plus the two [ or ] around them.
+		// A long string has the form [==[ ... ]==].
+		// The level is the number of = signs.
+		// Each bracket is the level plus the two [ or ] characters.
 		lvl := strings.IndexByte(mut[1:], '[')
 		mut = mut[lvl+2 : len(mut)-lvl-2]
-		// a newline right after the opening bracket isn't part of the string
+		// A newline directly after the opening bracket is not part of the string.
 		if strings.HasPrefix(mut, "\r\n") {
 			mut = mut[2:]
 		} else if strings.HasPrefix(mut, "\n") || strings.HasPrefix(mut, "\r") {
@@ -269,6 +291,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return mut, nil
 	}
+	// parseName reads one identifier.
 	parseName = func() (*ast.Ident, error) {
 		tok, err := expect(lexer.TokenIdent)
 		if err != nil {
@@ -280,6 +303,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return &ident, nil
 	}
+	// parseLiteral reads nil, true, false, a number, a string, "..." or an interpolated string.
 	parseLiteral = func() (ast.Expr, error) {
 		tok := peek()
 		advance()
@@ -301,10 +325,48 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			return &ast.String{Span: span, Value: str}, nil
 		case lexer.PunctEllipsis:
 			return &ast.Vararg{Span: span}, nil
+		case lexer.TokenInterpSimple, lexer.TokenInterpBegin:
+			return parseInterp(tok)
 		default:
 			return nil, fmt.Errorf("expected an expression, got <%q>", tok.Text)
 		}
 	}
+	// parseInterp reads an interpolated string.
+	// first is the first token, which the caller already read.
+	// The forms are `text` alone, or `text{ expr }text{ expr }text`.
+	parseInterp = func(first lexer.Token) (ast.Expr, error) {
+		// part decodes the text between the delimiters of tok.
+		// The start delimiter is ` or }. The end delimiter is { or `.
+		// The escapes are the same as in "...".
+		part := func(tok lexer.Token) (string, error) {
+			return dcodeStr(`"` + tok.Text[1:len(tok.Text)-1] + `"`)
+		}
+		text, err := part(first)
+		if err != nil {
+			return nil, err
+		}
+		interp := &ast.Interp{Span: spanOf(first), Parts: []string{text}}
+		for tok := first; tok.Kind != lexer.TokenInterpSimple && tok.Kind != lexer.TokenInterpEnd; {
+			x, err := parseExpr(0)
+			if err != nil {
+				return nil, err
+			}
+			interp.Exprs = append(interp.Exprs, x)
+			tok = peek()
+			if tok.Kind != lexer.TokenInterpMid && tok.Kind != lexer.TokenInterpEnd {
+				return nil, fmt.Errorf("expected } to end the expression in an interpolated string, got %q", tok.Text)
+			}
+			advance()
+			if text, err = part(tok); err != nil {
+				return nil, err
+			}
+			interp.Parts = append(interp.Parts, text)
+			interp.Stop = tok.End
+		}
+		return interp, nil
+	}
+	// parseExpr reads an expression with precedence climbing.
+	// It adds binary operators while their left priority is more than limit.
 	parseExpr = func(limit int) (ast.Expr, error) {
 		tok := peek()
 		x, exists := unaryOps[tok.Kind]
@@ -346,6 +408,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			}
 		}
 	}
+	// parsePrimary reads a name or an expression in parentheses.
 	parsePrimary = func() (ast.Expr, error) {
 		tok := peek()
 		if tok.Kind == lexer.TokenIdent {
@@ -369,10 +432,11 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return nil, fmt.Errorf("expected a name or (, got %q", tok.Text)
 	}
+	// parseArgs reads the arguments of a call and returns the end offset.
+	// f"str" is the same as f("str"), and f{...} is the same as f({...}).
 	parseArgs = func() ([]ast.Expr, util.Pos, error) {
 		tok := peek()
 		if tok.Kind == lexer.TokenString {
-			// f"str" is f("str")
 			advance()
 			text, err := dcodeStr(tok.Text)
 			if err != nil {
@@ -381,7 +445,6 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			return []ast.Expr{&ast.String{Span: spanOf(tok), Value: text}}, tok.End, nil
 		}
 		if tok.Kind == lexer.PunctLBrace {
-			// f{...} is f({...})
 			table, err := parseTable()
 			if err != nil {
 				return nil, 0, err
@@ -411,6 +474,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return args, closing.End, nil
 	}
+	// parseSuffixed reads a primary expression and then each .name, [key], :method(args) and call after it.
 	parseSuffixed = func() (ast.Expr, error) {
 		expr, err := parsePrimary()
 		if err != nil {
@@ -462,9 +526,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 					Args:   args,
 				}
 			case lexer.PunctLParen, lexer.TokenString, lexer.PunctLBrace:
-				// f
-				// (g)()
-				// could be one call or two statements, so Luau refuses to guess
+				// The code "f" and then "(g)()" on the next line can be one call or two statements.
+				// Luau does not choose, so this is an error.
 				if tok.Kind == lexer.PunctLParen && tok.NewlineBefore {
 					return nil, errors.New("ambiguous syntax: this looks like a call, but could be the start of a new statement")
 				}
@@ -482,6 +545,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			}
 		}
 	}
+	// parseOperand reads one operand of a binary expression.
 	parseOperand = func() (ast.Expr, error) {
 		tok := peek()
 		var val ast.Expr
@@ -512,6 +576,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return parseLiteral()
 	}
+	// parseStatement reads one statement. The first token selects the statement type.
 	parseStatement = func() (ast.Stmt, error) {
 		tok := peek()
 		var target ast.Stmt
@@ -542,6 +607,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return target, nil
 	}
+	// parseExprList reads one or more expressions with commas between them.
 	parseExprList = func() ([]ast.Expr, error) {
 		exprs := []ast.Expr{}
 		initial, err := parseExpr(0)
@@ -558,6 +624,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return exprs, nil
 	}
+	// parseBinding reads a name that the code declares, and an optional type annotation.
+	// The parser discards the type annotation.
 	parseBinding = func() (*ast.Binding, error) {
 		name, err := parseName()
 		if err != nil {
@@ -574,6 +642,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Name: name,
 		}, nil
 	}
+	// parseBindingList reads one or more bindings with commas between them.
 	parseBindingList = func() ([]*ast.Binding, error) {
 		target, err := parseBinding()
 		if err != nil {
@@ -591,6 +660,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return names, nil
 	}
+	// blockEnd reports whether a token of this kind ends a block.
 	blockEnd = func(kind lexer.TokenKind) bool {
 		switch kind {
 		case lexer.KeywordEnd, lexer.KeywordElse, lexer.KeywordElseIf, lexer.KeywordUntil, lexer.TokenEOF:
@@ -599,6 +669,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			return false
 		}
 	}
+	// parseBlock reads statements until a token that ends the block.
+	// A return statement must be the last statement in a block.
 	parseBlock = func() (*ast.Block, error) {
 		start := peek().Pos
 		var stmts []ast.Stmt
@@ -624,6 +696,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Stmts: stmts,
 		}, nil
 	}
+	// parseReturn reads "return" and an optional list of values.
 	parseReturn = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordReturn)
 		if err != nil {
@@ -645,6 +718,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Values: vals,
 		}, nil
 	}
+	// parseLocal reads "local function" or a local declaration.
 	parseLocal = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordLocal)
 		if err != nil {
@@ -684,10 +758,11 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 				Start: start.Pos,
 				Stop:  util.Pos(prev),
 			},
-			Names:  names, //??????
+			Names:  names,
 			Values: vals,
 		}, nil
 	}
+	// parseDo reads "do ... end".
 	parseDo = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordDo)
 		if err != nil {
@@ -709,6 +784,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Body: body,
 		}, nil
 	}
+	// parseWhile reads "while cond do ... end".
 	parseWhile = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordWhile)
 		if err != nil {
@@ -739,6 +815,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Body: body,
 		}, nil
 	}
+	// parseRepeat reads "repeat ... until cond".
 	parseRepeat = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordRepeat)
 		if err != nil {
@@ -762,6 +839,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Cond: cond,
 		}, nil
 	}
+	// parseFor reads a numeric for loop or a generic for loop.
 	parseFor = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordFor)
 		if err != nil {
@@ -850,6 +928,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Body:  body,
 		}, nil
 	}
+	// parseIf reads an if statement with its elseif and else branches.
 	parseIf = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordIf)
 		if err != nil {
@@ -867,7 +946,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		if err != nil {
 			return nil, err
 		}
-		elseifs := []*ast.ElseIf{} // the more i make rox the less respect i have for luau devs
+		elseifs := []*ast.ElseIf{}
 		for peek().Kind == lexer.KeywordElseIf {
 			tok := advance()
 			cond, err := parseExpr(0)
@@ -914,6 +993,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Else:    elseBlock,
 		}, nil
 	}
+	// parseFunctionDecl reads "function a.b.c:d() ... end".
 	parseFunctionDecl = func() (ast.Stmt, error) {
 		start, err := expect(lexer.KeywordFunction)
 		if err != nil {
@@ -959,6 +1039,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Body: body,
 		}, nil
 	}
+	// parseFuncBody reads the parameter list and the body of a function, up to "end".
 	parseFuncBody = func() (*ast.FuncBody, error) {
 		open, err := expect(lexer.PunctLParen)
 		vararg := false
@@ -1004,6 +1085,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Body:   body,
 		}, nil
 	}
+	// parseExprStatement reads a statement that starts with an expression.
+	// The result is a call, an assignment, a compound assignment or continue.
 	parseExprStatement = func() (ast.Stmt, error) {
 		first, err := parseSuffixed()
 		if err != nil {
@@ -1012,6 +1095,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		tok := peek()
 		val, ok := first.(*ast.Ident)
 		which, exists := compoundOps[tok.Kind]
+		// "continue" is not a reserved word in Luau.
+		// It is a continue statement only when no assignment follows it.
 		if ok && val.Name == "continue" && tok.Kind != lexer.OpAssign && tok.Kind != lexer.PunctComma && !exists {
 			return &ast.Continue{Span: val.Span}, nil
 		}
@@ -1043,7 +1128,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 					Stop:  util.Pos(prev),
 				},
 				Targets: targets,
-				Values:  vals, // my coding style is so inconsistent
+				Values:  vals,
 			}, nil
 		}
 		if exists {
@@ -1073,6 +1158,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		}
 		return nil, fmt.Errorf("expected a statement, got %s", first)
 	}
+	// parseTable reads a table constructor.
 	parseTable = func() (ast.Expr, error) {
 		open, err := expect(lexer.PunctLBrace)
 		if err != nil {
@@ -1148,6 +1234,7 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Items: items,
 		}, nil
 	}
+	// parseTernary reads an if expression: "if a then b elseif c then d else e".
 	parseTernary = func() (ast.Expr, error) {
 		start, err := expect(lexer.KeywordIf)
 		if err != nil {
@@ -1208,8 +1295,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 			Else:    elseval,
 		}, nil
 	}
-	// fail logs err with the token the parser stopped on, since the errors
-	// themselves don't say where they are
+	// fail logs err with the token where the parser stopped.
+	// The errors do not include their position.
 	fail := func(err error) {
 		tok := peek()
 		logger.Error("parse error",
@@ -1224,7 +1311,8 @@ func Parser(in []lexer.Token, logger *zap.Logger) (*ast.Block, error) {
 		fail(err)
 		return nil, err
 	}
-	// anything left over means a statement ended early, like the :upper() in "s":upper()
+	// A token that remains means that a statement ended too early.
+	// An example is the :upper() in "s":upper().
 	if _, err := expect(lexer.TokenEOF); err != nil {
 		fail(err)
 		return nil, err

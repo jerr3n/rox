@@ -1,44 +1,47 @@
+// Package scope links each variable name in a file to the symbol that it refers to.
 package scope
 
 import "github.com/jerr3n/rox/ast"
 
-// ---------------------------------------------------------------------------
-// Symbols
-// ---------------------------------------------------------------------------
-
-// Kind says how a symbol was declared.
+// Kind tells how the code declared a symbol.
 type Kind uint8
 
 const (
-	Local     Kind = iota // local x
-	Param                 // function(x)
-	LocalFunc             // local function x
-	ForVar                // for x = ..., for x in ...
-	Self                  // implicit self in function a:b()
-	Global                // never declared; made on first use
+	// Local is "local x". Param is a function parameter. LocalFunc is "local function x".
+	// ForVar is a loop variable. Self is the implicit self in "function a:b()".
+	// Global is a name that the code never declares. Resolve makes it at its first use.
+	Local Kind = iota
+	Param
+	LocalFunc
+	ForVar
+	Self
+	Global
 )
 
 // Symbol is one variable. Two locals with the same name are two symbols.
+// Decl is the name in the declaration. Decl is nil for Self and Global.
+// Func is the function that declares the symbol. Func is nil at the top level and for globals.
+// Captured is true when a function other than Func uses the symbol.
 type Symbol struct {
 	Name string
 	Kind Kind
-	Decl *ast.Ident    // the declaring name; nil for Self and Global
-	Func *ast.FuncBody // function it was declared in; nil for the top level and globals
+	Decl *ast.Ident
+	Func *ast.FuncBody
 
 	Reads  []*ast.Ident
 	Writes []*ast.Ident
 
-	Captured bool // used from inside a function other than Func
+	Captured bool
 }
 
-// Rename changes the name of s at its declaration and at every use. Symbols
-// without a declaration (Self, Global) are left alone.
+// Rename changes the name of s at its declaration and at each use.
+// Rename does not change a symbol that has no declaration, such as Self or Global.
 func (s *Symbol) Rename(name string) {
 	if s == nil || s.Decl == nil {
 		return
 	}
 	s.Decl.Name = name
-	for _, target := range [][]*ast.Ident{s.Reads, s.Writes} { // 2 birds are no longer with us
+	for _, target := range [][]*ast.Ident{s.Reads, s.Writes} {
 		for _, v := range target {
 			v.Name = name
 		}
@@ -46,18 +49,16 @@ func (s *Symbol) Rename(name string) {
 	s.Name = name
 }
 
-// ---------------------------------------------------------------------------
-// Scopes
-// ---------------------------------------------------------------------------
-
-// Scope is the set of names visible in one block.
+// Scope is the set of names that one block can see.
+// Func is the function that holds the scope. Func is nil at the top level.
 type Scope struct {
 	Parent *Scope
-	Func   *ast.FuncBody // function this scope belongs to; nil for the top level
+	Func   *ast.FuncBody
 	names  map[string]*Symbol
 }
 
-// Declare adds a new symbol to s, shadowing any earlier one with the same name.
+// Declare adds a new symbol to s.
+// The new symbol hides an earlier symbol with the same name.
 func (s *Scope) Declare(name string, kind Kind, decl *ast.Ident) *Symbol {
 	if s.names == nil {
 		s.names = map[string]*Symbol{}
@@ -75,8 +76,9 @@ func (s *Scope) Declare(name string, kind Kind, decl *ast.Ident) *Symbol {
 	return &sym
 }
 
-// Lookup finds name in s or its parents. It also returns the scope the
-// symbol was found in, or nil if it wasn't found.
+// Lookup finds name in s or in a parent of s.
+// It also returns the scope that holds the symbol.
+// It returns nil, nil when it does not find name.
 func (s *Scope) Lookup(name string) (*Symbol, *Scope) {
 	var res *Symbol
 	for cur := s; cur != nil; cur = cur.Parent {
@@ -88,19 +90,16 @@ func (s *Scope) Lookup(name string) (*Symbol, *Scope) {
 	return nil, nil
 }
 
-// ---------------------------------------------------------------------------
-// Results
-// ---------------------------------------------------------------------------
-
-// Info is what Resolve finds out about a file.
+// Info is the result of Resolve for one file.
+// Symbols maps each variable Ident, in a declaration or in a use, to its symbol.
+// Idents that are not variables, such as x.name and obj:method, are not in Symbols.
+// Globals maps each global name to its symbol.
 type Info struct {
-	// Symbols maps every variable Ident, declaring or using, to its symbol.
-	// Idents that aren't variables (x.name, obj:method, ...) aren't in it.
 	Symbols map[*ast.Ident]*Symbol
 	Globals map[string]*Symbol
 }
 
-// Resolve links every variable Ident in file to its symbol.
+// Resolve links each variable Ident in file to its symbol.
 func Resolve(file *ast.Block) *Info {
 	r := &resolver{info: &Info{
 		Symbols: map[*ast.Ident]*Symbol{},
@@ -110,26 +109,25 @@ func Resolve(file *ast.Block) *Info {
 	return r.info
 }
 
-// ---------------------------------------------------------------------------
-// Walking
-// ---------------------------------------------------------------------------
-
-// access is how a use touches a variable.
+// access tells how a use touches a variable.
+// write is an assignment target. readWrite is a compound assignment target.
 type access uint8
 
 const (
-	read      access = iota
-	write            // assignment target
-	readWrite        // compound assignment target
+	read access = iota
+	write
+	readWrite
 )
 
+// resolver holds the state of one Resolve call. scope is the innermost scope.
 type resolver struct {
 	info  *Info
-	scope *Scope // innermost scope
+	scope *Scope
 }
 
-// push opens a new scope inside the current one. fn is the function it
-// belongs to if it starts a new function, or nil to stay in the current one.
+// push opens a new scope in the current scope.
+// fn is the function of the new scope when the scope starts a function.
+// fn is nil when the scope stays in the current function.
 func (r *resolver) push(fn *ast.FuncBody) {
 	s := Scope{
 		Parent: r.scope,
@@ -153,7 +151,7 @@ func (r *resolver) declare(id *ast.Ident, kind Kind) {
 	r.info.Symbols[id] = sym
 }
 
-// use resolves id and records it as a read and/or write.
+// use resolves id and records it as a read, a write or both.
 func (r *resolver) use(id *ast.Ident, acc access) {
 	sym, scp := r.scope.Lookup(id.Name)
 	if sym == nil {
@@ -169,12 +167,13 @@ func (r *resolver) use(id *ast.Ident, acc access) {
 		sym.Writes = append(sym.Writes, id)
 		sym.Reads = append(sym.Reads, id)
 	}
+	// The use is in a different function from the declaration, so the symbol is captured.
 	if scp != nil && scp.Func != r.scope.Func {
 		sym.Captured = true
 	}
 }
 
-// global returns the global symbol for name, making it if needed.
+// global returns the global symbol for name. It makes the symbol if it does not exist.
 func (r *resolver) global(name string) *Symbol {
 	t := r.info.Globals[name]
 	if t != nil {
@@ -200,8 +199,8 @@ func (r *resolver) block(b *ast.Block) {
 	r.pop()
 }
 
-// stmts resolves b's statements in the current scope, for the places that
-// push their own scope first (loops, repeat, function bodies).
+// stmts resolves the statements of b in the current scope.
+// Loops, repeat and function bodies push their own scope first and then call stmts.
 func (r *resolver) stmts(b *ast.Block) {
 	if b == nil {
 		return
@@ -211,21 +210,22 @@ func (r *resolver) stmts(b *ast.Block) {
 	}
 }
 
+// stmt resolves the names in one statement.
 func (r *resolver) stmt(s ast.Stmt) {
 	switch s := s.(type) {
+	// Resolve the values first. In "local x = x", the right side is the outer x.
 	case *ast.Local:
-		// values first: in `local x = x` the right side is the outer x
 		r.exprs(s.Values)
 		for _, b := range s.Names {
 			r.declare(b.Name, Local)
 		}
+	// Declare the name first, so the body can call itself.
 	case *ast.LocalFunc:
-		// name first, so the body can call itself
 		r.declare(s.Name, LocalFunc)
 		r.funcBody(s.Body, false)
+	// Only Path[0] is a variable.
+	// "function f()" writes f. "function a.b()" and "function a:b()" only read a.
 	case *ast.FuncDecl:
-		// only Path[0] is a variable; `function f()` assigns it, and
-		// `function a.b()` / `function a:b()` only read it
 		path := s.Name.Path
 		if len(path) == 1 && s.Name.Method == nil {
 			r.use(path[0], write)
@@ -248,9 +248,9 @@ func (r *resolver) stmt(s ast.Stmt) {
 	case *ast.While:
 		r.expr(s.Cond)
 		r.block(s.Body)
+	// The condition can see the locals of the body.
+	// Thus the resolver resolves the condition before it closes the body scope.
 	case *ast.Repeat:
-		// the condition can see the body's locals, so it's resolved
-		// before the body's scope closes
 		r.push(nil)
 		r.stmts(s.Body)
 		r.expr(s.Cond)
@@ -265,8 +265,8 @@ func (r *resolver) stmt(s ast.Stmt) {
 		if s.Else != nil {
 			r.block(s.Else)
 		}
+	// The range expressions are outside the loop scope. The loop variable is in the loop scope.
 	case *ast.NumericFor:
-		// the range is outside the loop; the variable is inside it
 		r.expr(s.Start)
 		r.expr(s.Stop)
 		r.expr(s.Step)
@@ -288,8 +288,8 @@ func (r *resolver) stmt(s ast.Stmt) {
 	}
 }
 
-// target resolves an assignment target. Only a bare name is written to; in
-// t.x and t[k], t and k are just read.
+// target resolves an assignment target.
+// Only a bare name gets a write. In t.x and t[k], t and k get only a read.
 func (r *resolver) target(e ast.Expr, acc access) {
 	if id, ok := e.(*ast.Ident); ok {
 		r.use(id, acc)
@@ -298,12 +298,14 @@ func (r *resolver) target(e ast.Expr, acc access) {
 	r.expr(e)
 }
 
+// exprs resolves each expression in es.
 func (r *resolver) exprs(es []ast.Expr) {
 	for _, e := range es {
 		r.expr(e)
 	}
 }
 
+// expr resolves the names in one expression.
 func (r *resolver) expr(e ast.Expr) {
 	switch e := e.(type) {
 	case nil:
@@ -311,8 +313,8 @@ func (r *resolver) expr(e ast.Expr) {
 	case *ast.Vararg:
 	case *ast.Ident:
 		r.use(e, read)
+	// e.Name is a field name, not a variable.
 	case *ast.Field:
-		// e.Name is a field name, not a variable
 		r.expr(e.X)
 	case *ast.Index:
 		r.expr(e.X)
@@ -320,8 +322,8 @@ func (r *resolver) expr(e ast.Expr) {
 	case *ast.Call:
 		r.expr(e.Fn)
 		r.exprs(e.Args)
+	// e.Method is a method name, not a variable.
 	case *ast.MethodCall:
-		// e.Method is a method name, not a variable
 		r.expr(e.Recv)
 		r.exprs(e.Args)
 	case *ast.Unary:
@@ -333,9 +335,9 @@ func (r *resolver) expr(e ast.Expr) {
 		r.expr(e.X)
 	case *ast.Func:
 		r.funcBody(e.Body, false)
+	// In {name = v}, item.Name is a key, not a variable.
 	case *ast.Table:
 		for _, item := range e.Items {
-			// item.Name in {name = v} is a key, not a variable
 			r.expr(item.Key)
 			r.expr(item.Value)
 		}
@@ -352,13 +354,13 @@ func (r *resolver) expr(e ast.Expr) {
 	}
 }
 
-// funcBody resolves a function's params and body in a new function scope.
-// method is true for function a:b(), which gets an implicit self.
+// funcBody resolves the parameters and the body of f in a new function scope.
+// method is true for "function a:b()", which gets an implicit self.
+// The parameters and the body share one scope, so a local in the body hides a parameter.
 func (r *resolver) funcBody(f *ast.FuncBody, method bool) {
 	if f == nil {
 		return
 	}
-	// params and body share one scope, so a body local shadows a param
 	r.push(f)
 	if method {
 		r.scope.Declare("self", Self, nil)

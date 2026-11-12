@@ -1,3 +1,4 @@
+// Package printer writes an ast.Block as Luau source text.
 package printer
 
 import (
@@ -9,14 +10,16 @@ import (
 	"go.uber.org/zap"
 )
 
-// Config picks the output style.
+// Config selects the output style.
+// Indent is one level of indentation, for example "\t" or "  ".
+// Minify writes the fewest bytes, with no indentation and no newlines.
 type Config struct {
-	Indent string // one level of indentation, e.g. "\t" or "  "
-	Minify bool   // fewest bytes: no indentation, no newlines (step 9)
+	Indent string
+	Minify bool
 }
 
-// prec is how tightly a binary operator binds, with the same numbers as the
-// parser's binaryOps.
+// prec gives the binding strength of a binary operator.
+// The numbers are the same as in binaryOps in the parser.
 type prec struct {
 	left, right int
 }
@@ -29,12 +32,12 @@ var binaryText = map[ast.BinaryOp]string{
 	ast.OpGt: ">", ast.OpGe: ">=", ast.OpAnd: "and", ast.OpOr: "or",
 }
 
-// unaryText is the source text of each unary operator ("not " keeps its space).
+// unaryText is the source text of each unary operator. "not " keeps its space.
 var unaryText = map[ast.UnaryOp]string{
 	ast.OpNeg: "-", ast.OpNot: "not ", ast.OpLen: "#",
 }
 
-// binaryPrec is each binary operator's priority, copied from the parser.
+// binaryPrec is the priority of each binary operator. It is a copy of the parser values.
 var binaryPrec = map[ast.BinaryOp]prec{
 	ast.OpOr:  {1, 1},
 	ast.OpAnd: {2, 2},
@@ -42,27 +45,28 @@ var binaryPrec = map[ast.BinaryOp]prec{
 	ast.OpEq: {3, 3}, ast.OpNe: {3, 3}, ast.OpLt: {3, 3},
 	ast.OpLe: {3, 3}, ast.OpGt: {3, 3}, ast.OpGe: {3, 3},
 
-	ast.OpConcat: {5, 4}, // right-associative
+	// Concat is right-associative.
+	ast.OpConcat: {5, 4},
 
 	ast.OpAdd: {6, 6}, ast.OpSub: {6, 6},
 
 	ast.OpMul: {7, 7}, ast.OpDiv: {7, 7}, ast.OpFloorDiv: {7, 7}, ast.OpMod: {7, 7},
 
-	ast.OpPow: {10, 9}, // right-associative
+	// Power is right-associative.
+	ast.OpPow: {10, 9},
 }
 
-// unaryPrec matches the parser's unaryPriority.
+// unaryPrec is the same as unaryPriority in the parser.
 const unaryPrec = 8
 
-// maxPower means "can't be pulled apart" in power.
+// maxPower is the power of an expression that an operator cannot split.
 const maxPower = 100
 
-// quote turns a decoded string back into a double-quoted Luau literal.
+// quote converts a decoded string back into a Luau literal in double quotes.
 func quote(s string) string {
 	var out strings.Builder
 	out.WriteByte('"')
-	// bytes, not runes: a string can hold invalid UTF-8, and range would
-	// turn it into U+FFFD
+	// Use bytes, not runes. A string can hold UTF-8 that is not valid, and range changes it to U+FFFD.
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
@@ -77,25 +81,25 @@ func quote(s string) string {
 		case c == '\t':
 			out.WriteString(`\t`)
 		case c < 0x20 || c == 0x7F:
-			// always 3 digits, so a digit after it isn't read as part of it
+			// Always write 3 digits, so that a digit after the escape is not part of it.
 			fmt.Fprintf(&out, `\%03d`, c)
 		default:
-			out.WriteByte(c) // bytes >= 0x80 too, so UTF-8 passes through
+			// This includes bytes of 0x80 and more, so UTF-8 stays the same.
+			out.WriteByte(c)
 		}
 	}
 	out.WriteByte('"')
 	return out.String()
 }
 
-// escapeInterp is quote for interpolated string parts: also escapes ` and {.
+// escapeInterp is quote for the parts of an interpolated string. It also escapes ` and {.
 func escapeInterp(s string) string {
-	// quote never writes ` or { as part of an escape, so escaping them
-	// afterwards can't break one
+	// quote never writes ` or { in an escape, so to escape them after quote is safe.
 	q := quote(s)
 	return strings.NewReplacer("`", "\\`", "{", "\\{").Replace(q[1 : len(q)-1])
 }
 
-// power returns how tightly e holds on to its left and right neighbours.
+// power returns how strongly e holds its left neighbor and its right neighbor.
 func power(e ast.Expr) (left, right int) {
 	switch e := e.(type) {
 	case *ast.Binary:
@@ -109,7 +113,7 @@ func power(e ast.Expr) (left, right int) {
 	}
 }
 
-// startsWithParen reports whether a statement's text begins with "(".
+// startsWithParen reports whether the text of a statement starts with "(".
 func startsWithParen(s ast.Stmt) bool {
 	var e ast.Expr
 	switch s := s.(type) {
@@ -126,7 +130,7 @@ func startsWithParen(s ast.Stmt) bool {
 	return ok
 }
 
-// leftmost walks down the left edge of a suffix chain: (a).b[c]:d() -> (a).
+// leftmost follows the left edge of a suffix chain. For (a).b[c]:d() it returns (a).
 func leftmost(e ast.Expr) ast.Expr {
 	for {
 		switch x := e.(type) {
@@ -144,9 +148,9 @@ func leftmost(e ast.Expr) ast.Expr {
 	}
 }
 
-// fitsOnOneLine decides between a one-line and a multi-line table.
-// Short tables with nothing nested go on one line; anything holding a table
-// or a function body gets a line per item.
+// fitsOnOneLine selects a one-line table or a multi-line table.
+// A short table with no nested items goes on one line.
+// A table that holds a table or a function body gets one line for each item.
 func fitsOnOneLine(t *ast.Table) bool {
 	if len(t.Items) > 4 {
 		return false
@@ -162,7 +166,7 @@ func fitsOnOneLine(t *ast.Table) bool {
 	return true
 }
 
-// Printer turns a block back into Luau source. logger may be nil.
+// Printer converts a block back into Luau source. logger can be nil.
 func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 	if logger == nil {
 		logger = zap.NewNop()
@@ -172,13 +176,16 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		stmts = len(file.Stmts)
 	}
 	logger.Debug("print start", zap.Int("stmts", stmts), zap.Bool("minify", cfg.Minify))
-	var out strings.Builder // the text so far
-	depth := 0              // current indent level
-	lineStart := true       // true right after a newline; the next write emits the indent first
-	var last byte           // last byte written, 0 at the start (step 9)
-	lastNumber := false     // the last token written was a Number literal (step 9)
+	// out holds the text so far. depth is the current indent level.
+	// lineStart is true directly after a newline. The next write then writes the indent first.
+	// last is the last byte written, or 0 at the start.
+	// lastNumber is true when the last token written was a Number literal.
+	var out strings.Builder
+	depth := 0
+	lineStart := true
+	var last byte
+	lastNumber := false
 
-	// output helpers
 	var write func(str string)
 
 	var newline func()
@@ -187,11 +194,9 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 	var list func(n int, sep string, item func(i int))
 	var needSpace func(a, b byte) bool
 
-	// blocks
 	var blockStmts func(b *ast.Block)
 	var body func(b *ast.Block)
 
-	// statements
 	var stmt func(s ast.Stmt)
 	var local func(s *ast.Local)
 	var localFunc func(s *ast.LocalFunc)
@@ -209,14 +214,12 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 	var breakStmt func(s *ast.Break)
 	var continueStmt func(s *ast.Continue)
 
-	// shared pieces
 	var exprList func(es []ast.Expr)
 	var bindingList func(bs []*ast.Binding)
 	var attrs func(f *ast.FuncBody)
 	var funcBody func(f *ast.FuncBody)
 	var funcName func(n *ast.FuncName)
 
-	// expressions
 	var expr func(e ast.Expr)
 	var number func(e *ast.Number)
 	var prefix func(e ast.Expr)
@@ -231,13 +234,12 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 	var ifExpr func(e *ast.IfExpr)
 	var interp func(e *ast.Interp)
 
-	// operators
 	var unary func(e *ast.Unary)
 	var binary func(e *ast.Binary)
 	var operand func(e ast.Expr, wrap bool)
 
-	// write appends s, emitting the indent first if at the start of a line.
-	// In minify mode it trims edge spaces and adds one only where needSpace says.
+	// write appends s. At the start of a line, it writes the indent first.
+	// In minify mode, it removes spaces at the edges and adds one space only where needSpace says.
 	write = func(s string) {
 		if cfg.Minify {
 			s = strings.Trim(s, " ")
@@ -249,7 +251,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 			out.WriteString(strings.Repeat(cfg.Indent, depth))
 		}
 		lineStart = false
-		// checked in pretty mode too, so a missing space can't glue tokens
+		// The check also runs in pretty mode, so a missing space cannot join two tokens.
 		if last != 0 && needSpace(last, s[0]) {
 			out.WriteByte(' ')
 		}
@@ -257,7 +259,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		last = s[len(s)-1]
 		lastNumber = false
 	}
-	// newline ends the current line. Does nothing in minify mode.
+	// newline ends the current line. It does nothing in minify mode.
 	newline = func() {
 		if cfg.Minify {
 			return
@@ -281,24 +283,27 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 			item(i)
 		}
 	}
-	// needSpace reports whether gluing a and b would turn two tokens into one,
-	// or into a comment.
+	// needSpace reports whether the text a followed by b can become one token or a comment.
+	// Examples: "local x" and "1 and" need a space.
+	// "- -x" needs a space, because "--" starts a comment.
+	// "a .. ..." and "a .. .5" need a space.
+	// "1 .. x" needs a space, because "1." is a number.
 	needSpace = func(a, b byte) bool {
 		switch {
-		case util.IsWordChar(a) && util.IsWordChar(b): // local x, 1 and
+		case util.IsWordChar(a) && util.IsWordChar(b):
 			return true
-		case a == '-' && b == '-': // - -x would start a comment
+		case a == '-' && b == '-':
 			return true
-		case a == '.' && b == '.': // a .. ...  or  a .. .5
+		case a == '.' && b == '.':
 			return true
-		case lastNumber && b == '.': // 1 .. x would read as the number 1.
+		case lastNumber && b == '.':
 			return true
 		}
 		return false
 	}
 
-	// blockStmts prints each statement on its own line, adding ";" when the
-	// next statement starts with "(".
+	// blockStmts prints each statement on its own line.
+	// It adds ";" when the next statement starts with "(".
 	blockStmts = func(b *ast.Block) {
 		if b == nil {
 			return
@@ -311,8 +316,8 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 			newline()
 		}
 	}
-	// body prints a nested block one level deeper, leaving the cursor on a
-	// fresh line at the current level, ready for "end" / "else" / "until".
+	// body prints a nested block one level deeper.
+	// It stops on a new line at the current level, before "end", "else" or "until".
 	body = func(b *ast.Block) {
 		newline()
 		indent()
@@ -320,7 +325,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		dedent()
 	}
 
-	// stmt hands each statement to its own function. Unknown types panic.
+	// stmt sends each statement to its own function. An unknown type causes a panic.
 	stmt = func(s ast.Stmt) {
 		switch s := s.(type) {
 		case *ast.Local:
@@ -426,7 +431,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		write("end")
 	}
 	numericFor = func(s *ast.NumericFor) {
-		// separate writes: minify only trims the edges of a string
+		// Use separate writes, because minify removes spaces only at the edges of one string.
 		write("for " + s.Var.Name.Name)
 		write(" = ")
 		expr(s.Start)
@@ -479,7 +484,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 			write("@" + a.Name + " ")
 		}
 	}
-	// funcBody prints everything after the name: "(a, b, ...)" body "end".
+	// funcBody prints the part after the name: "(a, b, ...)", the body and "end".
 	funcBody = func(f *ast.FuncBody) {
 		write("(")
 		bindingList(f.Params)
@@ -503,7 +508,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		}
 	}
 
-	// expr hands each expression to its own function. Unknown types panic.
+	// expr sends each expression to its own function. An unknown type causes a panic.
 	expr = func(e ast.Expr) {
 		switch e := e.(type) {
 		case *ast.Nil:
@@ -549,12 +554,12 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 			panic(fmt.Sprintf("printer: unknown expression %T", e))
 		}
 	}
-	// number writes Raw and remembers that a number was the last token.
+	// number writes Raw and records that the last token was a number.
 	number = func(e *ast.Number) {
 		write(e.Raw)
 		lastNumber = true
 	}
-	// prefix prints e, wrapped in parens unless it's already a prefix expression.
+	// prefix prints e. It adds parentheses when e is not already a prefix expression.
 	prefix = func(e ast.Expr) {
 		switch e.(type) {
 		case *ast.Ident, *ast.Field, *ast.Index, *ast.Call, *ast.MethodCall, *ast.Paren:
@@ -603,7 +608,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 			write("{}")
 			return
 		}
-		// minify has no newlines, so the multi-line form would only add commas
+		// Minify has no newlines, so the multi-line form only adds commas.
 		if cfg.Minify || fitsOnOneLine(t) {
 			write("{")
 			list(len(t.Items), ", ", func(i int) {
@@ -665,6 +670,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		write("`")
 	}
 
+	// unary writes "- -x" with a space, because "--" starts a comment.
 	unary = func(e *ast.Unary) {
 		write(unaryText[e.Op])
 		u, isUnary := e.X.(*ast.Unary)
@@ -674,6 +680,9 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		l, _ := power(e.X)
 		operand(e.X, l <= unaryPrec)
 	}
+	// binary adds parentheses to an operand that binds less strongly than the operator.
+	// A tie on the left side needs no parentheses. A tie on the right side needs them.
+	// For a right-associative operator, right is one less than left, so a tie on the right does not occur.
 	binary = func(e *ast.Binary) {
 		p := binaryPrec[e.Op]
 		_, lr := power(e.L)
@@ -682,7 +691,7 @@ func Printer(file *ast.Block, cfg Config, logger *zap.Logger) string {
 		rl, _ := power(e.R)
 		operand(e.R, rl <= p.right)
 	}
-	// operand prints e, wrapped in parens if wrap is true.
+	// operand prints e. It adds parentheses when wrap is true.
 	operand = func(e ast.Expr, wrap bool) {
 		if wrap {
 			write("(")

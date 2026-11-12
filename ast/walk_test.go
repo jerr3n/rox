@@ -36,7 +36,7 @@ local s = mymath.random(1)`
 		}
 		return true
 	})
-	// Three calls, plus the bare `local r = math.random`.
+	// Three calls, and the bare math.random in "local r = math.random".
 	if calls != 3 {
 		t.Errorf("found %d calls to math.random, want 3", calls)
 	}
@@ -61,7 +61,8 @@ local x = math.random()`
 	calls := 0
 	ast.Inspect(block, func(n ast.Node) bool {
 		if _, ok := n.(*ast.Func); ok {
-			return false // don't look inside function bodies
+			// Do not look in function bodies.
+			return false
 		}
 		if _, ok := ast.CallTo(n, "math.random"); ok {
 			calls++

@@ -30,7 +30,7 @@ func render(b *ast.Block) string {
 	return printer.Printer(b, printer.Config{Indent: "\t"}, nil)
 }
 
-// Both sides go through parse+render so formatting differences don't matter.
+// Both sides go through parse and render, so differences in format are not important.
 func TestRemoveDead(t *testing.T) {
 	cases := []struct {
 		name string

@@ -10,20 +10,25 @@ import (
 	"github.com/jerr3n/rox/util"
 )
 
+// File is one source file and the requires in it.
+// Instance is the instance that the project makes from Path, or nil.
+// Block is nil when Err is set.
+// Err is the error when the read, lex or parse failed.
 type File struct {
 	Path     string
-	Block    *ast.Block // nil if Err is set
+	Instance *Instance
+	Block    *ast.Block
 	Requires []Require
-	Err      error // reading, lexing or parsing failed
+	Err      error
 	Fault    util.LevelFault
 }
 
-// Follow reads, lexes and parses entry and every file it requires, directly or
-// not, breadth first. A file that fails is kept, with Fault and Err set.
+// Follow reads, lexes and parses entry and each file that it requires, directly or indirectly.
+// The order is breadth first. A file that fails stays in the result, with Fault and Err set.
 //
-// Deprecated: use bundling.Load, which also logs and collects errors. Follow
-// is only kept for TestFollow.
-func (sm *Sourcemap) Follow(entry string) []*File {
+// Deprecated: use bundling.Load, which also logs and collects errors.
+// Follow stays only for TestFollow.
+func (proj *Project) Follow(entry string) []*File {
 	entry = filepath.Clean(entry)
 	seen := map[string]bool{entry: true}
 	queue := []string{entry}
@@ -33,7 +38,6 @@ func (sm *Sourcemap) Follow(entry string) []*File {
 		queue = queue[1:]
 		out = append(out, f)
 
-		//f.Block, f.Err = parseFile(f.Path)
 		var lexed *[]lexer.Token
 		var err error
 		var block *ast.Block
@@ -58,7 +62,7 @@ func (sm *Sourcemap) Follow(entry string) []*File {
 		if f.Err != nil {
 			continue
 		}
-		f.Requires = sm.Requires(f.Block, f.Path)
+		f.Requires = proj.Requires(f.Block, f.Path)
 		for _, r := range f.Requires {
 			if r.Path != "" && !seen[r.Path] {
 				seen[r.Path] = true

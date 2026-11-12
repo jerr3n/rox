@@ -7,37 +7,33 @@ import (
 	"github.com/jerr3n/rox/ast"
 )
 
-// ---------------------------------------------------------------------------
-// Dumper
-//
-// Prints instances as "ClassName Name", one per line, with children indented
-// under their parent and the backing Luau file (if any) on the right:
+// dumper writes instances as "ClassName Name", one on each line.
+// It indents each child below its parent, and writes the Luau file of the instance, if any, on the right:
 //
 //	DataModel demo
 //	  ReplicatedStorage ReplicatedStorage
 //	    Folder Shared
 //	      ModuleScript Signal  src/shared/Signal.luau
 //
-// Requires print what they resolved to, then the argument's tree from
-// ast.Dump, so an unresolved one shows the shape Resolve gave up on:
+// A require shows its result, and then the tree of its argument from ast.Dump.
+// Thus an unresolved require shows the form that Resolve could not resolve:
 //
 //	Require → ReplicatedStorage.Shared.Signal  src/shared/Signal.luau
 //	  Field .Signal
 //	    ...
-// ---------------------------------------------------------------------------
-
 type dumper struct {
 	b strings.Builder
 }
 
-// Dump prints a *Sourcemap (its whole tree), an *Instance and everything
-// under it, one Require, a []Require, one *File, or a []*File from Follow.
+// Dump returns the text tree of v.
+// v can be a *Project, an *Instance and all instances below it, a Require, a []Require,
+// a *File, or a []*File from Follow.
 func Dump(v any) string {
 	var p dumper
 	switch v := v.(type) {
-	case *Sourcemap:
+	case *Project:
 		if v == nil {
-			p.line(0, "<nil sourcemap>")
+			p.line(0, "<nil project>")
 			break
 		}
 		p.instance(v.Root, 0)
@@ -66,20 +62,22 @@ func Dump(v any) string {
 	return p.b.String()
 }
 
+// line writes one indented line.
 func (p *dumper) line(depth int, format string, args ...any) {
 	p.b.WriteString(strings.Repeat("  ", depth))
 	fmt.Fprintf(&p.b, format, args...)
 	p.b.WriteByte('\n')
 }
 
-// sourceSuffix is "  path" for an instance backed by a Luau file, else "".
+// sourceSuffix returns "  path" for an instance with a Luau file, and "" for other instances.
 func sourceSuffix(inst *Instance) string {
-	if src := inst.Source(); src != "" {
-		return "  " + src
+	if inst.Source != "" {
+		return "  " + inst.Source
 	}
 	return ""
 }
 
+// instance writes inst and all instances below it.
 func (p *dumper) instance(inst *Instance, depth int) {
 	if inst == nil {
 		p.line(depth, "<nil instance>")
@@ -91,6 +89,7 @@ func (p *dumper) instance(inst *Instance, depth int) {
 	}
 }
 
+// file writes f and its requires.
 func (p *dumper) file(f *File, depth int) {
 	if f == nil {
 		p.line(depth, "<nil file>")
@@ -109,6 +108,7 @@ func (p *dumper) file(f *File, depth int) {
 	}
 }
 
+// require writes r and the tree of its argument.
 func (p *dumper) require(r Require, depth int) {
 	var to []string
 	if r.Target != nil {
@@ -125,7 +125,7 @@ func (p *dumper) require(r Require, depth int) {
 	if r.Call == nil || len(r.Call.Args) == 0 {
 		return
 	}
-	// ast.Dump starts at column 0, so shift its lines under this one.
+	// ast.Dump starts at column 0, so indent its lines below this line.
 	for _, l := range strings.Split(strings.TrimSuffix(ast.Dump(r.Call.Args[0]), "\n"), "\n") {
 		p.line(depth+1, "%s", l)
 	}

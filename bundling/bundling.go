@@ -1,3 +1,5 @@
+// Package bundling joins a Luau script and the modules that it requires into one source file.
+// It also builds a full Verde project, with one bundle for each script.
 package bundling
 
 import (
@@ -11,20 +13,16 @@ import (
 
 	"github.com/jerr3n/rox/ast"
 	"github.com/jerr3n/rox/lexer"
-	"github.com/jerr3n/rox/xfile"
 	"github.com/jerr3n/rox/parser"
 	"github.com/jerr3n/rox/printer"
 	"github.com/jerr3n/rox/scope"
 	"github.com/jerr3n/rox/util"
+	"github.com/jerr3n/rox/xfile"
 	"go.uber.org/zap"
 )
 
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
-// LoadError is returned when some files couldn't be read, lexed or parsed.
-// Each one was already logged with its own error.
+// LoadError is the error when Load cannot read, lex or parse some files.
+// Load already logged each file with its own error.
 type LoadError struct {
 	Broken []string
 }
@@ -33,8 +31,8 @@ func (e *LoadError) Error() string {
 	return fmt.Sprintf("failed to load %s", strings.Join(e.Broken, ", "))
 }
 
-// CycleError is returned when files require each other in a loop. Cycle
-// starts and ends with the same path.
+// CycleError is the error when files require each other in a loop.
+// The first path and the last path in Cycle are the same.
 type CycleError struct {
 	Cycle []string
 }
@@ -43,18 +41,14 @@ func (e *CycleError) Error() string {
 	return fmt.Sprintf("cyclic require: %s", strings.Join(e.Cycle, " -> "))
 }
 
-// ---------------------------------------------------------------------------
-// Pipeline
-// ---------------------------------------------------------------------------
-
-// Bundle reads entry and every file it requires, and returns them as one
-// Luau source. Each pass runs on the bundled tree, in order, before it's
-// printed. logger may be nil.
-func Bundle(sm *xfile.Sourcemap, entry string, logger *zap.Logger, passes ...func(*ast.Block) *ast.Block) (string, error) {
+// Bundle reads entry and each file that it requires, and returns them as one Luau source.
+// Each pass runs on the bundled tree, in order, before the printer writes it.
+// logger can be nil.
+func Bundle(proj *xfile.Project, entry string, logger *zap.Logger, passes ...func(*ast.Block) *ast.Block) (string, error) {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	files, err := Load(sm, entry, logger)
+	files, err := Load(proj, entry, logger)
 	if err != nil {
 		return "", err
 	}
@@ -66,26 +60,53 @@ func Bundle(sm *xfile.Sourcemap, entry string, logger *zap.Logger, passes ...fun
 		logger.Debug("output", zap.String("path", f.Path))
 	}
 	block := Emit(ordered, Names(ordered), Resolve(ordered))
+	bindScripts(ordered, logger)
 	for _, pass := range passes {
 		block = pass(block)
 	}
 	return printer.Printer(block, printer.Config{Indent: "\t"}, logger), nil
 }
 
-// Load reads, lexes and parses entry and every file it requires, directly or
-// not, breadth first. entry is the first file returned. A file that fails is
-// logged, and Load returns a *LoadError naming every one that did. logger
-// may be nil.
-func Load(sm *xfile.Sourcemap, entry string, logger *zap.Logger) ([]*xfile.File, error) {
+// Compile runs passes on the file at path alone, and returns the printed result.
+// Compile does not follow requires as Bundle does. The requires stay as they are.
+// logger can be nil.
+func Compile(path string, logger *zap.Logger, passes ...func(*ast.Block) *ast.Block) (string, error) {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	entry = filepath.Clean(entry)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	fileLogger := logger.With(zap.String("path", path))
+	lexed, err := lexer.Lexer(string(src), fileLogger)
+	if err != nil {
+		return "", err
+	}
+	block, err := parser.Parser(*lexed, fileLogger)
+	if err != nil {
+		return "", err
+	}
+	for _, pass := range passes {
+		block = pass(block)
+	}
+	return printer.Printer(block, printer.Config{Indent: "\t"}, logger), nil
+}
+
+// Load reads, lexes and parses entry and each file that it requires, directly or indirectly.
+// The order is breadth first, and entry is the first file in the result.
+// Load logs each file that fails, and returns a *LoadError with the names of all these files.
+// logger can be nil.
+func Load(proj *xfile.Project, entry string, logger *zap.Logger) ([]*xfile.File, error) {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	entry = canon(entry)
 	seen := map[string]bool{entry: true}
 	queue := []string{entry}
 	var files []*xfile.File
 	for len(queue) > 0 {
-		f := &xfile.File{Path: queue[0]}
+		f := &xfile.File{Path: queue[0], Instance: proj.File(queue[0])}
 		queue = queue[1:]
 		files = append(files, f)
 		src, err := os.ReadFile(f.Path)
@@ -112,15 +133,20 @@ func Load(sm *xfile.Sourcemap, entry string, logger *zap.Logger) ([]*xfile.File,
 		logger.Debug("parse ok", zap.String("path", f.Path))
 		f.Fault = util.NoFault
 		f.Block = block
-		f.Requires = sm.Requires(f.Block, f.Path)
-		for _, r := range f.Requires {
-			if r.Path != "" && !seen[r.Path] {
+		f.Requires = proj.Requires(f.Block, f.Path)
+		for i, r := range f.Requires {
+			if r.Path == "" {
+				continue
+			}
+			r.Path = canon(r.Path)
+			f.Requires[i].Path = r.Path
+			if !seen[r.Path] {
 				seen[r.Path] = true
 				queue = append(queue, r.Path)
 			}
 		}
 	}
-	// each broken file was already logged above, so collect them all and stop once
+	// Load already logged each broken file. Collect all of them and then stop one time.
 	var broken []string
 	for _, file := range files {
 		if file.Fault > util.NoFault {
@@ -129,13 +155,28 @@ func Load(sm *xfile.Sourcemap, entry string, logger *zap.Logger) ([]*xfile.File,
 		}
 		logger.Debug("file ok", zap.String("file", file.Path))
 		for _, require := range file.Requires {
-			if require.Path == "" {
+			switch {
+			case require.Path != "":
+				logger.Debug("require ok",
+					zap.String("path", file.Path),
+					zap.String("require", require.Path),
+				)
+			case require.IsString():
+				// A path that names no file is a typing error or a missing file.
 				return nil, fmt.Errorf("%s: require at byte %d couldn't be resolved", file.Path, require.Call.Start)
+			default:
+				// The require is an asset id, a value that is known only at run time,
+				// or an instance with no Luau source. Roblox loads it when the bundle runs.
+				target := "<unknown instance>"
+				if require.Target != nil {
+					target = require.Target.FullName()
+				}
+				logger.Warn("require left for run time",
+					zap.String("path", file.Path),
+					zap.Int("byte", int(require.Call.Start)),
+					zap.String("target", target),
+				)
 			}
-			logger.Debug("require ok",
-				zap.String("path", file.Path),
-				zap.String("require", require.Path),
-			)
 		}
 	}
 	if len(broken) > 0 {
@@ -144,7 +185,25 @@ func Load(sm *xfile.Sourcemap, entry string, logger *zap.Logger) ([]*xfile.File,
 	return files, nil
 }
 
-// visitStatus is how far Order has got with a file.
+// canon returns the one form of a path that Load uses.
+// Thus Load reads a file only one time, when a string require and an instance require both get to it.
+// The path is relative to the working directory when possible. If not, it is absolute.
+func canon(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return abs
+	}
+	if rel, err := filepath.Rel(wd, abs); err == nil {
+		return rel
+	}
+	return abs
+}
+
+// visitStatus tells how far Order got with a file.
 type visitStatus int
 
 const (
@@ -156,12 +215,14 @@ const (
 type orderer struct {
 	lookup map[string]*xfile.File
 	state  map[string]visitStatus
-	stack  []string // files being visited, outermost first
+	// stack holds the files that Order is visiting, with the outermost first.
+	stack  []string
 	output []*xfile.File
 }
 
-// Order sorts files so every file comes after the files it requires. files[0]
-// is the entry, and it comes last. A loop of requires is a *CycleError.
+// Order sorts files so that each file comes after the files that it requires.
+// files[0] is the entry, and it comes last.
+// A loop of requires gives a *CycleError.
 func Order(files []*xfile.File) ([]*xfile.File, error) {
 	o := &orderer{
 		lookup: map[string]*xfile.File{},
@@ -190,6 +251,10 @@ func (o *orderer) visit(path string) error {
 	o.stack = append(o.stack, path)
 	file := o.lookup[path]
 	for _, r := range file.Requires {
+		if r.Path == "" {
+			// Roblox loads this require at run time.
+			continue
+		}
 		if err := o.visit(r.Path); err != nil {
 			return err
 		}
@@ -200,8 +265,8 @@ func (o *orderer) visit(path string) error {
 	return nil
 }
 
-// Names gives every file the local its module is stored in, made from its
-// path: a/b.luau becomes __mod_a_b.
+// Names gives each file the name of the local that holds its module.
+// The name comes from the path, so a/b.luau becomes __mod_a_b.
 func Names(files []*xfile.File) map[string]string {
 	names := map[string]string{}
 	for _, t := range files {
@@ -213,7 +278,9 @@ func Names(files []*xfile.File) map[string]string {
 			if c <= utf8.RuneSelf && util.IsWordChar(byte(c)) {
 				sanitized.WriteString(string(c))
 			} else {
-				sanitized.WriteString("_") // do not write your codebase primarily in anything that does not use a latin character set/english character set
+				// Each character that is not an ASCII word character becomes "_".
+				// Thus paths with many non-Latin characters can give the same name.
+				sanitized.WriteString("_")
 			}
 		}
 		prefixed := fmt.Sprintf("__mod_%s", sanitized.String())
@@ -221,9 +288,11 @@ func Names(files []*xfile.File) map[string]string {
 		if slices.Contains(vals, prefixed) {
 			count := 1
 			for _, v := range vals {
-				if strings.HasPrefix(v, prefixed) { // this will not shoot you in the foot unless you make it
+				// This prefix match also counts names that only start with prefixed.
+				// The count is then too high, but the name is still different from the others.
+				if strings.HasPrefix(v, prefixed) {
 					count++
-				} // if theres 2 functions in your code called something like 3dmakearray and 3dappendarray i dont feel bad for you
+				}
 			}
 			names[path] = fmt.Sprintf("%s_instance%d", prefixed, count)
 		} else {
@@ -233,9 +302,9 @@ func Names(files []*xfile.File) map[string]string {
 	return names
 }
 
-// Resolve links every variable in each file to its symbol, keyed by path. An
-// Info only describes the tree it was made from, so it goes stale once Emit
-// rewrites that tree.
+// Resolve links each variable in each file to its symbol. The map key is the file path.
+// An Info is correct only for the tree that it came from.
+// After Emit changes that tree, the Info is no longer correct.
 func Resolve(files []*xfile.File) map[string]*scope.Info {
 	infos := map[string]*scope.Info{}
 	for _, f := range files {
@@ -244,17 +313,20 @@ func Resolve(files []*xfile.File) map[string]*scope.Info {
 	return infos
 }
 
-// Emit joins ordered files, as returned by Order, into one block. Each
-// require becomes the name of the module it loads, every module but the
-// entry is wrapped in a function that runs once, and the entry goes in as-is
-// at the bottom. infos must come from Resolve on the same, unrewritten files.
+// Emit joins ordered files, as Order returns them, into one block.
+// Each require becomes the name of the module that it loads.
+// Each module except the entry goes into a function that runs one time.
+// The entry goes at the bottom with no change.
+// infos must come from Resolve on the same files, before any change.
 func Emit(ordered []*xfile.File, names map[string]string, infos map[string]*scope.Info) *ast.Block {
 	entry := ordered[len(ordered)-1]
 	var bundle []ast.Stmt
 	for _, t := range ordered {
 		m := map[*ast.Call]string{}
 		for _, r := range t.Requires {
-			m[r.Call] = names[r.Path]
+			if r.Path != "" {
+				m[r.Call] = names[r.Path]
+			}
 		}
 		ast.RewriteBlock(t.Block, func(expr ast.Expr) ast.Expr {
 			call, ok := expr.(*ast.Call)
@@ -274,6 +346,8 @@ func Emit(ordered []*xfile.File, names map[string]string, infos map[string]*scop
 				return []ast.Stmt{stmt}
 			}
 			_, ok2 := callstmt.Call.(*ast.Ident)
+			// A require used as a statement is now a bare name, which is not a valid statement.
+			// The module already ran in its wrapper, so delete the statement.
 			if ok2 {
 				return nil
 			}

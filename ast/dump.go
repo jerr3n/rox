@@ -5,20 +5,6 @@ import (
 	"strings"
 )
 
-// ---------------------------------------------------------------------------
-// Tree dumper
-//
-// Prints one node per line, with children indented under their parent:
-//
-//	Local
-//	  names: a, b
-//	  values:
-//	    Number 1
-//	    Binary +
-//	      Ident x
-//	      Number 2
-// ---------------------------------------------------------------------------
-
 var binaryNames = map[BinaryOp]string{
 	OpAdd: "+", OpSub: "-", OpMul: "*", OpDiv: "/",
 	OpFloorDiv: "//", OpMod: "%", OpPow: "^", OpConcat: "..",
@@ -34,16 +20,26 @@ var itemNames = map[TableItemKind]string{
 	ItemPositional: "positional", ItemNamed: "named", ItemKeyed: "keyed",
 }
 
+// dumper writes one node on each line.
+// It indents each child below its parent, for example:
+//
+//	Local
+//	  names: a, b
+//	  values:
+//	    Number 1
+//	    Binary +
+//	      Ident x
+//	      Number 2
 type dumper struct {
 	b strings.Builder
 }
 
-// Dump prints any node and everything under it: a whole *Block, one
-// statement, one expression or a *FuncBody.
+// Dump returns a text tree of n and all nodes below it.
+// n can be a *Block, a statement, an expression or a *FuncBody.
 func Dump(n Node) string {
 	var p dumper
-	// The concrete types come before Stmt and Expr, which are interfaces and
-	// would match more than we want.
+	// The concrete types come before Stmt and Expr.
+	// Stmt and Expr are interfaces, so they match more types than necessary.
 	switch n := n.(type) {
 	case *Block:
 		p.block(n, 0)
@@ -61,13 +57,14 @@ func Dump(n Node) string {
 	return p.b.String()
 }
 
+// line writes one indented line.
 func (p *dumper) line(depth int, format string, args ...any) {
 	p.b.WriteString(strings.Repeat("  ", depth))
 	fmt.Fprintf(&p.b, format, args...)
 	p.b.WriteByte('\n')
 }
 
-// labeled prints "label:" and then each expression under it.
+// labeled writes "label:" and then each expression below it.
 func (p *dumper) labeled(depth int, label string, exprs []Expr) {
 	if len(exprs) == 0 {
 		return
@@ -78,8 +75,8 @@ func (p *dumper) labeled(depth int, label string, exprs []Expr) {
 	}
 }
 
-// pathName spells out a callee like a.b.c as one string. It returns "" for
-// anything that isn't a plain chain of names, like f() or (x or y).
+// pathName returns a callee such as a.b.c as one string.
+// It returns "" when e is not a plain chain of names, for example f() or (x or y).
 func pathName(e Expr) string {
 	switch e := e.(type) {
 	case *Ident:
@@ -92,9 +89,8 @@ func pathName(e Expr) string {
 	return ""
 }
 
-// nameSuffix is " a.b"+rest when the callee has a pathName, or just " "+rest
-// for a method call on something without one, so the line reads
-// "Call t.insert", "MethodCall obj:Destroy" or "MethodCall :Destroy".
+// nameSuffix gives the text after the node kind on a call line.
+// The results look like "Call t.insert", "MethodCall obj:Destroy" or "MethodCall :Destroy".
 func nameSuffix(callee Expr, rest string) string {
 	name := pathName(callee) + rest
 	if name == "" {
@@ -103,6 +99,7 @@ func nameSuffix(callee Expr, rest string) string {
 	return " " + name
 }
 
+// bindingNames joins the names in bs with commas.
 func bindingNames(bs []*Binding) string {
 	names := []string{}
 	for _, b := range bs {

@@ -5,6 +5,8 @@ import (
 	"github.com/jerr3n/rox/scope"
 )
 
+// emptyTableDecl matches "local t = {}" when the code never assigns t again.
+// It returns the symbol of t.
 func emptyTableDecl(stmt ast.Stmt, info *scope.Info) (*scope.Symbol, bool) {
 	local, localOk := stmt.(*ast.Local)
 	if !localOk || (len(local.Names) != 1 || len(local.Values) != 1) {
@@ -21,6 +23,12 @@ func emptyTableDecl(stmt ast.Stmt, info *scope.Info) (*scope.Symbol, bool) {
 	return sym, true
 }
 
+// fieldAssigns collects the statements "t.name = value" that come directly after statement i.
+// Each statement must assign one field of sym and must have one value.
+// fieldAssigns stops at the first statement that does not match.
+// It fails when the run is empty or when it assigns one field two times.
+// last is the index of the last statement in the run.
+// targets holds the Field nodes on the left sides of the run.
 func fieldAssigns(block *ast.Block, i int, sym *scope.Symbol, info *scope.Info) (assigns map[string]*ast.Assign, targets map[*ast.Field]bool, last int, ok bool) {
 	assigns = map[string]*ast.Assign{}
 	targets = map[*ast.Field]bool{}
@@ -53,6 +61,10 @@ func fieldAssigns(block *ast.Block, i int, sym *scope.Symbol, info *scope.Info) 
 	return assigns, targets, last, true
 }
 
+// readsOK reports whether it is safe to replace each field of sym with a local.
+// Each use of sym must be a .name access.
+// Each access outside the run must be to a field that the run assigns, and must come after the run.
+// A bare use of sym, such as an argument or t[k], fails the check.
 func readsOK(block *ast.Block, sym *scope.Symbol, info *scope.Info, assigns map[string]*ast.Assign, targets map[*ast.Field]bool, last int) bool {
 	uses := 0
 	ok := true
@@ -81,6 +93,16 @@ func readsOK(block *ast.Block, sym *scope.Symbol, info *scope.Info, assigns map[
 	return ok && (uses == len(sym.Reads))
 }
 
+// splitOnce converts one table into separate locals:
+//
+//	local M = {}            ->  local foo = function() end
+//	M.foo = function() end      local bar = 1
+//	M.bar = 1                   print(foo, bar)
+//	print(M.foo, M.bar)
+//
+// It gives each field a fresh name and changes each "M.field" to that name.
+// It then deletes "local M = {}".
+// It reports whether it changed the block.
 func splitOnce(block *ast.Block) bool {
 	ix := scope.NewIndex(block)
 	for i, stmt := range block.Stmts {
@@ -130,6 +152,7 @@ func splitOnce(block *ast.Block) bool {
 	return false
 }
 
+// SplitTables applies splitOnce until no table remains that it can split.
 func SplitTables(block *ast.Block) *ast.Block {
 	for splitOnce(block) {
 	}

@@ -54,8 +54,7 @@ func TestNth(t *testing.T) {
 	}
 }
 
-// Every local is renamed to something new, and globals, fields, keys and
-// self keep their names.
+// Each local gets a new name. Globals, fields, keys and self keep their names.
 func TestLocals(t *testing.T) {
 	src, err := os.ReadFile("test/names.luau")
 	if err != nil {
@@ -152,7 +151,7 @@ func TestLocalsKeepBehaviour(t *testing.T) {
 	}
 }
 
-// The whole pipeline, with and without stripping, on the bundling example.
+// This test runs the full pipeline on the bundling example, with and without strip.
 func TestBundleKeepsBehaviour(t *testing.T) {
 	luau, err := exec.LookPath("luau")
 	if err != nil {
@@ -165,7 +164,7 @@ func TestBundleKeepsBehaviour(t *testing.T) {
 	dir := t.TempDir()
 	var outputs []string
 	for i, extra := range [][]func(*ast.Block) *ast.Block{nil, {Locals}} {
-		src, err := bundling.Bundle(&xfile.Sourcemap{}, entry, nil, append(passes[:len(passes):len(passes)], extra...)...)
+		src, err := bundling.Bundle(&xfile.Project{}, entry, nil, append(passes[:len(passes):len(passes)], extra...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,8 +181,8 @@ func TestBundleKeepsBehaviour(t *testing.T) {
 
 var debugName = regexp.MustCompile(`(?m)^Function \d+ \(([^)]*)\):`)
 
-// No function in the bytecode is named after anything in the source: each
-// is nameless (??) or named after a stripped local.
+// No function in the bytecode has a name from the source.
+// Each function has no name (??) or has the name of a renamed local.
 func TestNoFunctionNames(t *testing.T) {
 	compile, err := exec.LookPath("luau-compile")
 	if err != nil {

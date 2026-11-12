@@ -6,32 +6,44 @@ import (
 	"strings"
 
 	"github.com/jerr3n/rox/ast"
+	"github.com/jerr3n/rox/scope"
 )
 
+// Require is one require(x) call in a file.
+// Target is the instance that an instance require such as require(script.X) refers to in the project.
+// Target is nil for a string require.
+// Path is the file that the require loads, or "" when Requires could not find it.
 type Require struct {
-	Call *ast.Call
-	// Target is the instance an instance require like require(script.X)
-	// resolved to through the sourcemap. It is nil for string requires.
+	Call   *ast.Call
 	Target *Instance
-	// Path is the file the require loads, or "" if it couldn't be resolved.
-	Path string
+	Path   string
 }
 
-// Requires finds every require(x) in file, which lives at path.
-func (sm *Sourcemap) Requires(file *ast.Block, path string) []Require {
-	from := sm.File(path)
+// IsString reports whether r is a require by string, such as require("./x").
+func (r Require) IsString() bool {
+	_, ok := r.Call.Args[0].(*ast.String)
+	return ok
+}
+
+// Requires finds each require(x) in file. The file is at path.
+func (proj *Project) Requires(file *ast.Block, path string) []Require {
+	res := proj.resolverFor(file, path)
 	var out []Require
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := ast.CallTo(n, "require")
 		if !ok || len(call.Args) != 1 {
 			return true
 		}
+		if fn := call.Fn.(*ast.Ident); res.info.Symbols[fn] != nil && res.info.Symbols[fn].Kind != scope.Global {
+			// A local with the name require is not the real require.
+			return true
+		}
 		r := Require{Call: call}
 		if s, ok := call.Args[0].(*ast.String); ok {
 			r.Path = ResolvePath(s.Value, path)
-		} else if r.Target = sm.Resolve(call.Args[0], from); r.Target != nil {
-			if src := r.Target.Source(); src != "" {
-				r.Path = joinPath(sm.dir, src)
+		} else if r.Target = res.resolve(call.Args[0], 0); r.Target != nil {
+			if r.Target.Source != "" {
+				r.Path = joinPath(proj.dir, r.Target.Source)
 			}
 		}
 		out = append(out, r)
@@ -40,21 +52,56 @@ func (sm *Sourcemap) Requires(file *ast.Block, path string) []Require {
 	return out
 }
 
-// ResolvePath resolves a string require like require("./foo") in the file at
-// from, following Luau's require-by-string rules:
+// Resolve returns the instance that e refers to in the file at path.
+// It returns nil when it cannot tell.
+// file is the full file that holds e, so Resolve can follow a local back to its value.
+func (proj *Project) Resolve(e ast.Expr, file *ast.Block, path string) *Instance {
+	return proj.resolverFor(file, path).resolve(e, 0)
+}
+
+// maxDepth is the maximum number of locals that resolve follows.
+const maxDepth = 32
+
+// resolver converts instance expressions in one file into instances.
+// from is the instance of the file, which is what script refers to.
+// decls maps the declared name of each local to its value.
+type resolver struct {
+	proj  *Project
+	from  *Instance
+	info  *scope.Info
+	decls map[*ast.Ident]ast.Expr
+}
+
+// resolverFor makes a resolver for the file at path.
+func (proj *Project) resolverFor(file *ast.Block, path string) *resolver {
+	r := &resolver{proj: proj, from: proj.File(path), info: scope.Resolve(file), decls: map[*ast.Ident]ast.Expr{}}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if l, ok := n.(*ast.Local); ok {
+			for i, b := range l.Names {
+				if i < len(l.Values) {
+					r.decls[b.Name] = l.Values[i]
+				}
+			}
+		}
+		return true
+	})
+	return r
+}
+
+// ResolvePath resolves a string require such as require("./foo") in the file at from.
+// It uses the require-by-string rules of Luau:
+//   - "./x" and "../x" are relative to the directory that holds the module.
+//     For pkg/index.luau the module is pkg, so "./x" is next to pkg.
+//   - "@self/x" is in the module: pkg/x for pkg/index.luau, and a/x for a.luau.
+//   - "@alias/x" is x in the path that the nearest .luaurc gives for alias.
+//   - "x" refers to x.luau, x.lua, x/index.luau, x/init.luau or x/init.lua.
+//     Exactly one of them must exist.
 //
-//   - "./x" and "../x" are relative to the directory holding the module. For
-//     pkg/init.luau the module is pkg itself, so "./x" is a sibling of pkg.
-//   - "@self/x" is inside the module: pkg/x for pkg/init.luau, and a/x for
-//     a.luau.
-//   - "x" names x.luau, x.lua, x/init.luau or x/init.lua. Exactly one must
-//     exist.
-//
-// Other aliases ("@pkg/x") come from .luaurc, which isn't read yet, so they
-// return "".
+// index is the name of the script of a folder in Verde. init is the name in plain Luau.
 func ResolvePath(req, from string) string {
 	module := strings.TrimSuffix(from, filepath.Ext(from))
-	if filepath.Base(module) == "init" {
+	switch filepath.Base(module) {
+	case "init", "index", "index.server", "index.client":
 		module = filepath.Dir(module)
 	}
 	var p string
@@ -63,11 +110,18 @@ func ResolvePath(req, from string) string {
 		p = filepath.Join(module, strings.TrimPrefix(req, "@self"))
 	case strings.HasPrefix(req, "./"), strings.HasPrefix(req, "../"):
 		p = filepath.Join(filepath.Dir(module), req)
+	case strings.HasPrefix(req, "@"):
+		alias, rest, _ := strings.Cut(req[1:], "/")
+		target := resolveAlias(alias, filepath.Dir(from))
+		if target == "" {
+			return ""
+		}
+		p = filepath.Join(target, rest)
 	default:
 		return ""
 	}
 	found := ""
-	for _, c := range []string{p + ".luau", p + ".lua", filepath.Join(p, "init.luau"), filepath.Join(p, "init.lua")} {
+	for _, c := range []string{p + ".luau", p + ".lua", filepath.Join(p, "index.luau"), filepath.Join(p, "init.luau"), filepath.Join(p, "init.lua")} {
 		if info, err := os.Stat(c); err != nil || info.IsDir() {
 			continue
 		}
@@ -78,31 +132,64 @@ func ResolvePath(req, from string) string {
 	}
 	return found
 }
-func (sm *Sourcemap) Resolve(e ast.Expr, from *Instance) *Instance {
+
+// resolve returns the instance that e refers to, or nil.
+// It follows parentheses, names, fields, string indexes and the methods that method knows.
+func (r *resolver) resolve(e ast.Expr, depth int) *Instance {
+	if depth > maxDepth {
+		return nil
+	}
 	switch e := e.(type) {
 	case *ast.Paren:
-		return sm.Resolve(e.X, from)
+		return r.resolve(e.X, depth)
 	case *ast.Ident:
-		switch e.Name {
-		case "script":
-			return from
-		case "game":
-			return sm.Root
-		}
+		return r.ident(e, depth)
 	case *ast.Field:
-		return member(sm.Resolve(e.X, from), e.Name.Name)
+		return member(r.resolve(e.X, depth), e.Name.Name)
 	case *ast.Index:
 		key, ok := e.Key.(*ast.String)
 		if !ok {
 			return nil
 		}
-		return member(sm.Resolve(e.X, from), key.Value)
+		return member(r.resolve(e.X, depth), key.Value)
 	case *ast.MethodCall:
-		return sm.resolveMethod(e, from)
+		return r.method(e, depth)
 	}
 	return nil
 }
 
+// ident resolves the globals script, game and workspace.
+// It also resolves a local that the code never assigns again, through the value of its declaration.
+func (r *resolver) ident(id *ast.Ident, depth int) *Instance {
+	sym := r.info.Symbols[id]
+	if sym == nil {
+		return nil
+	}
+	switch sym.Kind {
+	case scope.Global:
+		switch id.Name {
+		case "script":
+			return r.from
+		case "game":
+			return r.proj.Root
+		case "workspace":
+			if r.proj.Root == nil {
+				return nil
+			}
+			return r.proj.Root.Child("Workspace")
+		}
+	case scope.Local:
+		if len(sym.Writes) > 0 {
+			return nil
+		}
+		if v, ok := r.decls[sym.Decl]; ok {
+			return r.resolve(v, depth+1)
+		}
+	}
+	return nil
+}
+
+// member returns the child of inst with the given name. The name Parent gives the parent.
 func member(inst *Instance, name string) *Instance {
 	if inst == nil {
 		return nil
@@ -113,8 +200,10 @@ func member(inst *Instance, name string) *Instance {
 	return inst.Child(name)
 }
 
-func (sm *Sourcemap) resolveMethod(m *ast.MethodCall, from *Instance) *Instance {
-	recv := sm.Resolve(m.Recv, from)
+// method resolves recv:WaitForChild("x"), recv:FindFirstChild("x") and game:GetService("x").
+// FindFirstChild resolves only when it has no second argument, or when the second argument is the literal false.
+func (r *resolver) method(m *ast.MethodCall, depth int) *Instance {
+	recv := r.resolve(m.Recv, depth)
 	if recv == nil || len(m.Args) == 0 {
 		return nil
 	}
@@ -130,8 +219,8 @@ func (sm *Sourcemap) resolveMethod(m *ast.MethodCall, from *Instance) *Instance 
 			return nil
 		}
 		return recv.Child(name.Value)
-	case "GetService":
-		if recv != sm.Root {
+	case "GetService", "FindService":
+		if recv != r.proj.Root {
 			return nil
 		}
 		return recv.Child(name.Value)
@@ -139,6 +228,7 @@ func (sm *Sourcemap) resolveMethod(m *ast.MethodCall, from *Instance) *Instance 
 	return nil
 }
 
+// isFalse reports whether e is the literal false.
 func isFalse(e ast.Expr) bool {
 	b, ok := e.(*ast.Bool)
 	return ok && !b.Value

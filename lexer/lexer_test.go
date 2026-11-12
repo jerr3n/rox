@@ -5,23 +5,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// Each test lexes one file in test/. For checkTokens, test/NAME.luau is
-// compared against test/NAME.tokens, which lists the expected tokens one
-// per line. For checkError (the err_*.luau files) there is no .tokens file;
-// Lexer only has to return an error.
+// Each test lexes one file in test/.
+// checkTokens compares test/NAME.luau with test/NAME.tokens, which has one expected token on each line.
+// checkError reads the err_*.luau files. These files have no .tokens file. Lexer must only return an error.
 //
-// go test ./lexer -update rewrites the .tokens files from the lexer's
-// current output. Only do that once the lexer is right, and read the diff.
+// The command "go test ./lexer -update" writes the .tokens files again from the current lexer output.
+// Use it only when the lexer is correct, and read the diff.
 var update = flag.Bool("update", false, "rewrite test/*.tokens from the lexer's output")
 
-// lex runs Lexer on in, but turns a panic or a hang into a normal test
-// failure instead of crashing or freezing the whole test run.
+// lex runs Lexer on in.
+// A panic or a hang becomes a test failure, and the test run continues.
 func lex(t *testing.T, in string) ([]Token, error) {
 	t.Helper()
 	type result struct {
@@ -54,12 +54,12 @@ func lex(t *testing.T, in string) ([]Token, error) {
 	return nil, nil
 }
 
-// formatToken writes a token the way .tokens files do:
+// formatToken writes a token in the .tokens file format:
 //
-//	local          keywords, operators and punctuation are just their text
+//	local          keywords, operators and punctuation are only their text
 //	IDENT x        identifiers and numbers are the kind, then the raw text
 //	NUMBER 0xFF
-//	STRING "'hi'"  strings are Go-quoted so newlines and quotes stay on one line
+//	STRING "'hi'"  strings are Go-quoted, so newlines and quotes stay on one line
 func formatToken(tk Token) string {
 	switch tk.Kind {
 	case TokenIdent, TokenNumber:
@@ -70,11 +70,12 @@ func formatToken(tk Token) string {
 	if tk.Text == tk.Kind.String() {
 		return tk.Text
 	}
-	// Kind and text disagree, e.g. an OpAdd whose text is "-". Show both
-	// so the mismatch is visible in the diff.
+	// The kind and the text do not agree, for example an OpAdd with the text "-".
+	// Write both, so that the diff shows the error.
 	return fmt.Sprintf("%s %q", tk.Kind, tk.Text)
 }
 
+// formatTokens applies formatToken to each token.
 func formatTokens(toks []Token) []string {
 	lines := []string{}
 	for _, tk := range toks {
@@ -86,6 +87,7 @@ func formatTokens(toks []Token) []string {
 	return lines
 }
 
+// readLines returns the lines of the file at path.
 func readLines(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -99,8 +101,8 @@ func readLines(t *testing.T, path string) []string {
 	return strings.Split(text, "\n")
 }
 
-// diffLines reports the first line where got and want differ, with a few
-// lines of context, rather than dumping both token lists in full.
+// diffLines returns the first line where got and want are different, with some lines around it.
+// It does not print the two full lists.
 func diffLines(got, want []string) string {
 	i := 0
 	for i < len(got) && i < len(want) && got[i] == want[i] {
@@ -127,6 +129,7 @@ func diffLines(got, want []string) string {
 		i+1, len(got), len(want), window(got), window(want))
 }
 
+// readSource returns the contents of test/NAME.luau.
 func readSource(t *testing.T, name string) string {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("test", name+".luau"))
@@ -136,7 +139,7 @@ func readSource(t *testing.T, name string) string {
 	return string(src)
 }
 
-// checkTokens lexes test/NAME.luau and compares it against test/NAME.tokens.
+// checkTokens lexes test/NAME.luau and compares the result with test/NAME.tokens.
 func checkTokens(t *testing.T, name string) {
 	t.Helper()
 	toks, err := lex(t, readSource(t, name))
@@ -157,7 +160,7 @@ func checkTokens(t *testing.T, name string) {
 	}
 }
 
-// checkError lexes test/NAME.luau and only requires that Lexer returns an error.
+// checkError lexes test/NAME.luau and requires only that Lexer returns an error.
 func checkError(t *testing.T, name string) {
 	t.Helper()
 	toks, err := lex(t, readSource(t, name))
@@ -184,8 +187,8 @@ func TestErrLongStringWrongLevel(t *testing.T)    { checkError(t, "err_long_stri
 func TestErrUnterminatedLongComment(t *testing.T) { checkError(t, "err_unterminated_long_comment") }
 func TestErrUnknownCharacter(t *testing.T)        { checkError(t, "err_unknown_character") }
 
-// TestPositions checks that every token in every test file points back at
-// its own text, i.e. in[Pos:End] == Text.
+// TestPositions checks that each token in each test file points to its own text.
+// That is, in[Pos:End] is equal to Text.
 func TestPositions(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("test", "*.luau"))
 	if err != nil {
@@ -208,10 +211,12 @@ func TestPositions(t *testing.T) {
 	}
 }
 
+// TestNewlineBefore checks NewlineBefore for each token.
+// A newline in a token, such as a long string, belongs to that token and not to the next token.
 func TestNewlineBefore(t *testing.T) {
 	tests := []struct {
 		in   string
-		want []bool // NewlineBefore for each token, in order
+		want []bool
 	}{
 		{"f(x)", []bool{false, false, false, false}},
 		{"f\n(x)", []bool{false, true, false, false}},
@@ -219,7 +224,6 @@ func TestNewlineBefore(t *testing.T) {
 		{"f -- comment\n(x)", []bool{false, true, false, false}},
 		{"f --[[ long\ncomment ]] (x)", []bool{false, true, false, false}},
 		{"f --[[ one line ]] (x)", []bool{false, false, false, false}},
-		// a newline inside a token belongs to that token, not the next one
 		{"f [[a\nb]] (x)", []bool{false, false, false, false, false}},
 	}
 	for _, tt := range tests {
@@ -237,6 +241,47 @@ func TestNewlineBefore(t *testing.T) {
 		}
 		if fmt.Sprint(got) != fmt.Sprint(tt.want) {
 			t.Errorf("%q: NewlineBefore is %v, want %v", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestInterpolatedStrings checks the kind and the text of each token, without EOF.
+// The cases include a table in an expression, a string in a string, escapes, and a } after the string.
+func TestInterpolatedStrings(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{"`plain`", []string{"INTERP_SIMPLE `plain`"}},
+		{"`a{x}b`", []string{"INTERP_BEGIN `a{", "IDENT x", "INTERP_END }b`"}},
+		{"`{x}{y}`", []string{"INTERP_BEGIN `{", "IDENT x", "INTERP_MID }{", "IDENT y", "INTERP_END }`"}},
+		{"`{ {1} }`", []string{"INTERP_BEGIN `{", "{ {", "NUMBER 1", "} }", "INTERP_END }`"}},
+		{"`a{`b{c}`}d`", []string{"INTERP_BEGIN `a{", "INTERP_BEGIN `b{", "IDENT c", "INTERP_END }`", "INTERP_END }d`"}},
+		{"`\\`\\{x`", []string{"INTERP_SIMPLE `\\`\\{x`"}},
+		{"`\\u{41}{x}`", []string{"INTERP_BEGIN `\\u{41}{", "IDENT x", "INTERP_END }`"}},
+		{"`a\\z\n  b`", []string{"INTERP_SIMPLE `a\\z\n  b`"}},
+		{"{`a{x}`}", []string{"{ {", "INTERP_BEGIN `a{", "IDENT x", "INTERP_END }`", "} }"}},
+	}
+	for _, tt := range tests {
+		toks, err := lex(t, tt.in)
+		if err != nil {
+			t.Errorf("%s: %v", tt.in, err)
+			continue
+		}
+		var got []string
+		for _, tk := range toks[:len(toks)-1] {
+			got = append(got, fmt.Sprintf("%s %s", tk.Kind, tk.Text))
+			if tt.in[tk.Pos:tk.End] != tk.Text {
+				t.Errorf("%s: token %q has the wrong span", tt.in, tk.Text)
+			}
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s:\n got %q\nwant %q", tt.in, got, tt.want)
+		}
+	}
+	for _, bad := range []string{"`never ends", "`line\nbreak`", "`{{x}}`"} {
+		if _, err := lex(t, bad); err == nil {
+			t.Errorf("%q should be a lex error", bad)
 		}
 	}
 }

@@ -1,143 +1,134 @@
+// Package ast defines the syntax tree for Luau source.
+// The parser builds this tree. The other passes read it, change it, and give it to the printer.
 package ast
 
 import (
 	"github.com/jerr3n/rox/util"
 )
 
-// ---------------------------------------------------------------------------
-// Positions
-// ---------------------------------------------------------------------------
-
-// Pos is a byte offset into the source. Resolve it to line:col lazily using
-// the line-start table your lexer builds. (If you go with go/token instead,
-// swap this for `type Pos = token.Pos`.)
+// Pos is a byte offset into the source file.
 type Pos int
 
-// Span is embedded in every node to give it Pos() and End().
+// Span holds the source range of a node.
+// Start is the offset of the first byte. Stop is the offset after the last byte.
+// Each node type embeds Span to get Pos and End.
 type Span struct {
-	Start util.Pos // first byte of the node
-	Stop  util.Pos // one past the last byte
+	Start util.Pos
+	Stop  util.Pos
 }
 
 func (s Span) Pos() util.Pos { return util.Pos(s.Start) }
 func (s Span) End() util.Pos { return util.Pos(s.Stop) }
 
-// ---------------------------------------------------------------------------
-// Node categories
-// ---------------------------------------------------------------------------
-
-// Node is anything in the tree.
+// Node is the interface that all nodes in the tree satisfy.
 type Node interface {
 	Pos() util.Pos
 	End() util.Pos
 }
 
-// Expr is anything that produces a value.
+// Expr is a node that gives a value.
 type Expr interface {
 	Node
 	exprNode()
 }
 
-// Stmt is anything that can appear in a Block.
+// Stmt is a node that can be an item in Block.Stmts.
 type Stmt interface {
 	Node
 	stmtNode()
 }
 
-// ---------------------------------------------------------------------------
-// Operators
-//
-// These are separate from the lexer's token kinds on purpose: the AST doesn't
-// depend on the lexer, and the parser maps tokens to ops in one place.
-// ---------------------------------------------------------------------------
-
+// UnaryOp is a unary operator: -x, not x, or #x.
+// The AST does not use the lexer token kinds.
+// The parser converts tokens to operators in one location.
 type UnaryOp uint8
 
 const (
-	OpNeg UnaryOp = iota // -x
-	OpNot                // not x
-	OpLen                // #x
+	OpNeg UnaryOp = iota
+	OpNot
+	OpLen
 )
 
+// BinaryOp is a binary operator.
+// OpFloorDiv is //. OpNe is ~=. OpConcat is "..".
 type BinaryOp uint8
 
 const (
-	OpAdd      BinaryOp = iota // +
-	OpSub                      // -
-	OpMul                      // *
-	OpDiv                      // /
-	OpFloorDiv                 // //
-	OpMod                      // %
-	OpPow                      // ^
-	OpConcat                   // ..
-	OpEq                       // ==
-	OpNe                       // ~=
-	OpLt                       // <
-	OpLe                       // <=
-	OpGt                       // >
-	OpGe                       // >=
-	OpAnd                      // and
-	OpOr                       // or
+	OpAdd BinaryOp = iota
+	OpSub
+	OpMul
+	OpDiv
+	OpFloorDiv
+	OpMod
+	OpPow
+	OpConcat
+	OpEq
+	OpNe
+	OpLt
+	OpLe
+	OpGt
+	OpGe
+	OpAnd
+	OpOr
 )
 
-// ---------------------------------------------------------------------------
-// Expressions
-// ---------------------------------------------------------------------------
-
 type (
-	// Nil nil
+	// Nil is the literal nil.
 	Nil struct{ Span }
 
-	// Bool true / false
+	// Bool is the literal true or false.
 	Bool struct {
 		Span
 		Value bool
 	}
 
-	// Number 42, 0xFF, 1_000, .5, 1e10
+	// Number is a numeric literal, for example 42, 0xFF, 1_000, .5 or 1e10.
+	// Raw holds the source text. Parse Raw when you need the numeric value.
 	Number struct {
 		Span
-		Raw string // source text; parse to float64 when you need the value
+		Raw string
 	}
 
-	// String "hi", 'hi', [[hi]]
+	// String is a string literal in any quote form.
+	// Value holds the decoded text, with escapes already applied.
 	String struct {
 		Span
-		Value string // escapes already decoded
+		Value string
 	}
 
-	// ...
+	// Vararg is the "..." expression.
 	Vararg struct{ Span }
 
-	// foo
+	// Ident is a name that the code uses, for example foo.
+	// A name that the code declares is a Binding.
 	Ident struct {
 		Span
 		Name string
-		// Sym *Symbol // filled in later by the scope resolver
 	}
 
-	// x.name
+	// Field is the expression x.name.
 	Field struct {
 		Span
 		X    Expr
 		Name *Ident
 	}
 
-	// x[key]
+	// Index is the expression x[key].
 	Index struct {
 		Span
 		X   Expr
 		Key Expr
 	}
 
-	// f(a, b), f"str", f{...}  (sugar forms produce a one-element Args)
+	// Call is a function call, for example f(a, b).
+	// The forms f"str" and f{...} give a Call with one argument.
 	Call struct {
 		Span
 		Fn   Expr
 		Args []Expr
 	}
 
-	// obj:method(a, b)
+	// MethodCall is the expression obj:method(a, b).
 	MethodCall struct {
 		Span
 		Recv   Expr
@@ -145,14 +136,14 @@ type (
 		Args   []Expr
 	}
 
-	// -x, not x, #x
+	// Unary is a unary operator applied to X.
 	Unary struct {
 		Span
 		Op UnaryOp
 		X  Expr
 	}
 
-	// a + b, a and b, ...
+	// Binary is a binary operator applied to L and R.
 	Binary struct {
 		Span
 		Op BinaryOp
@@ -160,35 +151,37 @@ type (
 		R  Expr
 	}
 
-	// (x) — kept because parens truncate multiple returns to one value
+	// Paren is an expression in parentheses.
+	// The tree keeps it because parentheses cut a multi-value result to one value.
 	Paren struct {
 		Span
 		X Expr
 	}
 
-	// function(a, b) ... end
+	// Func is an anonymous function expression.
 	Func struct {
 		Span
 		Body *FuncBody
 	}
 
-	// {1, x = 2, [k] = 3}
+	// Table is a table constructor, for example {1, x = 2, [k] = 3}.
 	Table struct {
 		Span
 		Items []*TableItem
 	}
 
-	// if a then b elseif c then d else e
+	// IfExpr is the expression form of if. Else is always present.
 	IfExpr struct {
 		Span
 		Cond    Expr
 		Then    Expr
 		ElseIfs []*ElseIfExpr
-		Else    Expr // always present in expression form
+		Else    Expr
 	}
 
-	// `hello {name}!`
-	// Parts has exactly len(Exprs)+1 entries: Parts[0], Exprs[0], Parts[1], ...
+	// Interp is an interpolated string, for example `hello {name}!`.
+	// Parts has one more item than Exprs.
+	// The order in the source is Parts[0], Exprs[0], Parts[1], and so on.
 	Interp struct {
 		Span
 		Parts []string
@@ -196,27 +189,30 @@ type (
 	}
 )
 
-// ElseIfExpr is one `elseif c then v` arm of an IfExpr.
+// ElseIfExpr is one "elseif c then v" branch of an IfExpr.
 type ElseIfExpr struct {
 	Span
 	Cond Expr
 	Then Expr
 }
 
+// TableItemKind tells which form a TableItem has.
 type TableItemKind uint8
 
 const (
-	ItemPositional TableItemKind = iota // value
-	ItemNamed                           // name = value
-	ItemKeyed                           // [key] = value
+	// ItemPositional is "value". ItemNamed is "name = value". ItemKeyed is "[key] = value".
+	ItemPositional TableItemKind = iota
+	ItemNamed
+	ItemKeyed
 )
 
 // TableItem is one entry in a table constructor.
+// Name is set only for ItemNamed. Key is set only for ItemKeyed.
 type TableItem struct {
 	Span
 	Kind  TableItemKind
-	Name  *Ident // ItemNamed only
-	Key   Expr   // ItemKeyed only
+	Name  *Ident
+	Key   Expr
 	Value Expr
 }
 
@@ -238,41 +234,39 @@ func (*Table) exprNode()      {}
 func (*IfExpr) exprNode()     {}
 func (*Interp) exprNode()     {}
 
-// ---------------------------------------------------------------------------
-// Statements
-// ---------------------------------------------------------------------------
-
 type (
-	// local a: number, b = 1, 2
+	// Local is a local declaration, for example "local a, b = 1, 2".
+	// Values can be empty.
 	Local struct {
 		Span
 		Names  []*Binding
-		Values []Expr // may be empty
+		Values []Expr
 	}
 
-	// local function f() end
+	// LocalFunc is the statement "local function f() end".
 	LocalFunc struct {
 		Span
 		Name *Ident
 		Body *FuncBody
 	}
 
-	// function a.b.c:d() end
+	// FuncDecl is a function statement with a dotted name, for example "function a.b.c:d() end".
 	FuncDecl struct {
 		Span
 		Name *FuncName
 		Body *FuncBody
 	}
 
-	// a, t.x, t[k] = 1, 2, 3
-	// Targets must be *Ident, *Field, or *Index (the parser checks this).
+	// Assign is an assignment, for example "a, t.x, t[k] = 1, 2, 3".
+	// Each target is an *Ident, a *Field or an *Index. The parser checks this.
 	Assign struct {
 		Span
 		Targets []Expr
 		Values  []Expr
 	}
 
-	// x += 1  (Op is one of Add..Concat)
+	// CompoundAssign is a compound assignment, for example "x += 1".
+	// Op is an arithmetic operator or OpConcat.
 	CompoundAssign struct {
 		Span
 		Op     BinaryOp
@@ -280,53 +274,55 @@ type (
 		Value  Expr
 	}
 
-	// print("hi") — a *Call or *MethodCall used as a statement
+	// CallStmt is a call used as a statement.
+	// Call is a *Call or a *MethodCall.
 	CallStmt struct {
 		Span
 		Call Expr
 	}
 
-	// do ... end
+	// Do is the statement "do ... end".
 	Do struct {
 		Span
 		Body *Block
 	}
 
-	// while cond do ... end
+	// While is the statement "while cond do ... end".
 	While struct {
 		Span
 		Cond Expr
 		Body *Block
 	}
 
-	// repeat ... until cond
-	// Note: Cond is inside Body's scope (it can see Body's locals).
+	// Repeat is the statement "repeat ... until cond".
+	// Cond is in the scope of Body, so Cond can read the locals of Body.
 	Repeat struct {
 		Span
 		Body *Block
 		Cond Expr
 	}
 
-	// if a then ... elseif b then ... else ... end
+	// If is the statement form of if. Else is nil when there is no else branch.
 	If struct {
 		Span
 		Cond    Expr
 		Then    *Block
 		ElseIfs []*ElseIf
-		Else    *Block // nil if there's no else
+		Else    *Block
 	}
 
-	// for i = start, stop, step do ... end
+	// NumericFor is the loop "for i = start, stop, step do ... end".
+	// Step is nil when the source does not give a step.
 	NumericFor struct {
 		Span
 		Var   *Binding
 		Start Expr
 		Stop  Expr
-		Step  Expr // nil if omitted
+		Step  Expr
 		Body  *Block
 	}
 
-	// for k, v in pairs(t) do ... end
+	// GenericFor is the loop "for k, v in exprs do ... end".
 	GenericFor struct {
 		Span
 		Vars  []*Binding
@@ -334,20 +330,20 @@ type (
 		Body  *Block
 	}
 
-	// return a, b
+	// Return is the statement "return a, b".
 	Return struct {
 		Span
 		Values []Expr
 	}
 
-	// break
+	// Break is the statement "break".
 	Break struct{ Span }
 
-	// continue
+	// Continue is the statement "continue".
 	Continue struct{ Span }
 )
 
-// ElseIf is one `elseif c then ...` arm of an If statement.
+// ElseIf is one "elseif c then ..." branch of an If statement.
 type ElseIf struct {
 	Span
 	Cond Expr
@@ -370,42 +366,43 @@ func (*Return) stmtNode()         {}
 func (*Break) stmtNode()          {}
 func (*Continue) stmtNode()       {}
 
-// ---------------------------------------------------------------------------
-// Support structs
-// ---------------------------------------------------------------------------
-
-// Block is a list of statements. A whole file is a Block, as is every
-// function body, loop body, and do/if arm. Each Block starts a new scope.
+// Block is a list of statements.
+// A file, a function body, a loop body and each branch of an if are all blocks.
+// Each Block starts a new scope.
 type Block struct {
 	Span
 	Stmts []Stmt
 }
 
-// Binding is a name being declared (local, for variable, parameter),
-// as opposed to an Ident being used. Type annotations are parsed and discarded.
+// Binding is a name that the code declares: a local, a loop variable or a parameter.
+// The parser reads type annotations and then discards them.
 type Binding struct {
 	Span
 	Name *Ident
 }
 
-// FuncBody is everything after the `function` keyword (plus any attributes
-// before it). Shared by Func, LocalFunc, and FuncDecl.
+// FuncBody is the part of a function after the "function" keyword.
+// It also holds the attributes before the keyword.
+// Func, LocalFunc and FuncDecl all use FuncBody.
+// Vararg is true when the parameter list ends with "...".
 type FuncBody struct {
 	Span
-	Attributes []*Attribute // @native, @checked, ...
+	Attributes []*Attribute
 	Params     []*Binding
-	Vararg     bool // true if the parameter list ends in `...`
+	Vararg     bool
 	Body       *Block
 }
 
-// FuncName is the restricted name in `function a.b.c:d()`.
+// FuncName is the name in "function a.b.c:d()".
+// Path holds a, b and c, and always has one or more items.
+// Method holds d. Method is nil when the name has no colon.
 type FuncName struct {
 	Span
-	Path   []*Ident // a, b, c (always at least one)
-	Method *Ident   // d, or nil if there's no `:`
+	Path   []*Ident
+	Method *Ident
 }
 
-// Attribute is a function attribute like @native.
+// Attribute is a function attribute, for example @native.
 type Attribute struct {
 	Span
 	Name string

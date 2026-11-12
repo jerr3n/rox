@@ -1,4 +1,4 @@
-// Package strip renames locals so no source names survive in the output.
+// Package strip renames locals, so that no source names stay in the output.
 package strip
 
 import (
@@ -9,22 +9,22 @@ import (
 	"github.com/jerr3n/rox/scope"
 )
 
-// contextual are names the lexer doesn't treat as keywords but that would
-// still read wrong, or shadow something special, as a local.
+// contextual holds names that the lexer does not treat as keywords.
+// As a local, each of these names can read incorrectly or hide something special.
 var contextual = []string{"continue", "type", "export", "typeof", "self"}
 
-// Locals gives every local in block a short, meaningless name. Globals,
-// fields and table keys keep theirs. Every local gets a name of its own that
-// no global uses, so renaming can't change what any name refers to.
+// Locals gives each local in block a short name that has no meaning.
+// Globals, fields and table keys keep their names.
+// Each local gets its own name, and no global uses that name.
+// Thus the rename cannot change what a name refers to.
 //
-// Function declarations are turned into assignments first (see
-// anonymizeFuncs), so the bytecode doesn't name them after their global or
-// key either.
+// Locals first converts function declarations into assignments (see anonymizeFuncs).
+// Thus the bytecode does not name these functions after their global or key.
 func Locals(block *ast.Block) *ast.Block {
 	anonymizeFuncs(block)
 	info := scope.Resolve(block)
 
-	// first-seen order, so the output doesn't depend on map order
+	// Keep the order of first use, so the output does not depend on map order.
 	seen := map[*scope.Symbol]bool{}
 	var syms []*scope.Symbol
 	ast.Inspect(block, func(n ast.Node) bool {
@@ -40,7 +40,7 @@ func Locals(block *ast.Block) *ast.Block {
 		syms = append(syms, sym)
 		return true
 	})
-	// most used first, so they get the shortest names
+	// Sort the most used symbols first, so they get the shortest names.
 	slices.SortStableFunc(syms, func(a, b *scope.Symbol) int {
 		return uses(b) - uses(a)
 	})
@@ -68,8 +68,8 @@ const (
 	restChars  = firstChars + "0123456789"
 )
 
-// names hands out a, b, ..., _, aa, ab, ... skipping keywords and reserved
-// names. It never hands out the same name twice.
+// names gives a, b, ..., _, aa, ab, and so on.
+// It skips keywords and reserved names. It never gives the same name two times.
 type names struct {
 	reserved map[string]bool
 	n        int
@@ -85,14 +85,15 @@ func (g *names) next() string {
 	}
 }
 
-// nth is the n'th identifier: one char from firstChars, then any number
-// from restChars, shortest first.
+// nth returns identifier number n.
+// The identifier has one character from firstChars and then zero or more characters from restChars.
+// Shorter identifiers come first.
 func nth(n int) string {
 	if n < len(firstChars) {
 		return string(firstChars[n])
 	}
 	n -= len(firstChars)
-	// count how many names of each longer length come before this one
+	// Count the names of each longer length that come before this one.
 	length, block := 2, len(firstChars)*len(restChars)
 	for n >= block {
 		n -= block
@@ -108,16 +109,15 @@ func nth(n int) string {
 	return string(buf)
 }
 
-// anonymizeFuncs turns every function declaration in block into the
-// assignment it's sugar for:
+// anonymizeFuncs converts each function declaration in block into the equivalent assignment:
 //
 //	function f() end      ->  f = function() end
 //	function a.b.c() end  ->  a.b.c = function() end
 //	function a:m(x) end   ->  a.m = function(self, x) end
 //
-// They behave the same, but Luau names a function in its debug info after
-// the declaration, and leaves a function assigned like this nameless. The
-// explicit self is an ordinary param afterwards, so Locals renames it too.
+// The two forms behave the same.
+// But Luau names a declared function in its debug info, and gives no name to an assigned function.
+// After this change, self is a usual parameter, so Locals renames it too.
 func anonymizeFuncs(block *ast.Block) {
 	ast.RewriteBlock(block, nil, func(stmt ast.Stmt) []ast.Stmt {
 		decl, ok := stmt.(*ast.FuncDecl)

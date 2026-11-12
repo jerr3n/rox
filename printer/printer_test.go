@@ -6,9 +6,8 @@ import (
 	"github.com/jerr3n/rox/ast"
 )
 
-// The real printer tests are round trips, in parser/parser_test.go: they need
-// the parser, and the parser's tests already have a tree printer to compare with.
-
+// The main printer tests are round trips in parser/parser_test.go.
+// Those tests need the parser, and the parser tests already have a tree printer for comparison.
 func TestEmpty(t *testing.T) {
 	cfg := Config{Indent: "\t"}
 	if got := Printer(&ast.Block{}, cfg, nil); got != "" {
