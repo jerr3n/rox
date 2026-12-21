@@ -1,3 +1,4 @@
+// Package simplify removes code that has no effect.
 package simplify
 
 import (
@@ -5,13 +6,14 @@ import (
 	"github.com/jerr3n/rox/scope"
 )
 
-// maxRounds caps the fixpoint loop in RemoveDead, like inlining.maxRounds.
+// maxRounds is the maximum number of rounds in RemoveDead. inlining.maxRounds is the same type of limit.
 const maxRounds = 64
 
-// RemoveDead deletes local variables and local functions that are never read
-// and whose values have no side effects. Removing one thing can make another
-// dead (a deleted closure was the only reader of an outer local), so it
-// repeats until a round removes nothing.
+// RemoveDead deletes local variables and local functions that no code reads,
+// when their values have no side effects.
+// One removal can make another symbol dead.
+// For example, a deleted closure was possibly the only reader of an outer local.
+// Thus RemoveDead repeats until a round removes nothing.
 func RemoveDead(block *ast.Block) *ast.Block {
 	for range maxRounds {
 		if !removeOnce(block) {
@@ -21,15 +23,16 @@ func RemoveDead(block *ast.Block) *ast.Block {
 	return block
 }
 
-// deadSet is the symbols that will be deleted this round.
+// deadSet is the set of symbols that this round deletes.
 type deadSet map[*scope.Symbol]bool
 
-// removeOnce resolves block once, picks the dead symbols, and deletes every
-// statement that declares or writes them. It reports whether anything changed.
+// removeOnce resolves block once, selects the dead symbols,
+// and deletes each statement that declares or writes them.
+// It reports whether it changed something.
 //
-// A symbol is only deleted if every place that declares or writes it can go.
-// Otherwise a leftover `x = ...` would turn into a write to a global (or to
-// an outer variable with the same name) once its declaration is gone.
+// removeOnce deletes a symbol only if it can remove each declaration and each write of it.
+// If not, a remaining "x = ..." becomes a write to a global after the declaration is gone.
+// It can also become a write to an outer variable with the same name.
 func removeOnce(block *ast.Block) bool {
 	info := scope.Resolve(block)
 	owner := owners(block)
@@ -41,8 +44,8 @@ func removeOnce(block *ast.Block) bool {
 		}
 	}
 
-	// Dropping one symbol can block another that shares its statement
-	// (local a, b = ...), so repeat until the set settles.
+	// When removeOnce keeps a symbol, it can block another symbol in the same statement, as in "local a, b = ...".
+	// Thus repeat until the set does not change.
 	for changed := true; changed; {
 		changed = false
 		for sym := range dead {
@@ -59,7 +62,7 @@ func removeOnce(block *ast.Block) bool {
 	ast.RewriteBlock(block, nil, func(st ast.Stmt) []ast.Stmt {
 		out, ok := plan(info, st, dead)
 		if !ok {
-			// deletable checked every statement that touches a dead symbol
+			// deletable already checked each statement that touches a dead symbol.
 			panic("simplify: statement with a dead target can't be deleted")
 		}
 		return out
@@ -67,8 +70,8 @@ func removeOnce(block *ast.Block) bool {
 	return true
 }
 
-// owners maps every Ident that a statement declares or assigns directly
-// (not t.x or t[k]) to that statement.
+// owners maps each Ident that a statement declares or assigns directly to that statement.
+// t.x and t[k] are not direct assignments.
 func owners(block *ast.Block) map[*ast.Ident]ast.Stmt {
 	owner := map[*ast.Ident]ast.Stmt{}
 	ast.Inspect(block, func(n ast.Node) bool {
@@ -95,8 +98,8 @@ func owners(block *ast.Block) map[*ast.Ident]ast.Stmt {
 	return owner
 }
 
-// deletable reports whether every statement that declares or writes sym can
-// drop it, given that everything in dead is being dropped too.
+// deletable reports whether each statement that declares or writes sym can drop it.
+// It assumes that all symbols in dead are also dropped.
 func deletable(info *scope.Info, sym *scope.Symbol, owner map[*ast.Ident]ast.Stmt, dead deadSet) bool {
 	for _, site := range append([]*ast.Ident{sym.Decl}, sym.Writes...) {
 		st := owner[site]
@@ -110,13 +113,14 @@ func deletable(info *scope.Info, sym *scope.Symbol, owner map[*ast.Ident]ast.Stm
 	return true
 }
 
-// plan returns what st turns into once the symbols in dead are gone:
-//   - nil            → st is deleted
-//   - []Stmt{st}     → st is kept as it is
-//   - something else → st is rewritten, e.g. `local x = g()` → `g()`
+// plan returns what st becomes after the symbols in dead are gone:
+//   - nil: plan deletes st.
+//   - []Stmt{st}: plan keeps st as it is.
+//   - another value: plan changes st, for example "local x = g()" becomes "g()".
 //
-// ok is false if st has a dead target it can't drop, e.g. `local x = a + b`
-// (the + may call a metamethod) or `local a, b = ...` with only a dead.
+// ok is false when st has a dead target that plan cannot drop.
+// Examples are "local x = a + b", where + can call a metamethod,
+// and "local a, b = ..." when only a is dead.
 func plan(info *scope.Info, st ast.Stmt, dead deadSet) (out []ast.Stmt, ok bool) {
 	keep := []ast.Stmt{st}
 	isDeadIdent := func(e ast.Expr) bool {
@@ -131,7 +135,7 @@ func plan(info *scope.Info, st ast.Stmt, dead deadSet) (out []ast.Stmt, ok bool)
 		}
 	case *ast.FuncDecl:
 		if len(t.Name.Path) == 1 && t.Name.Method == nil && isDeadIdent(t.Name.Path[0]) {
-			// a function value has no side effects
+			// A function value has no side effects.
 			return nil, true
 		}
 	case *ast.Local:
@@ -164,8 +168,8 @@ func plan(info *scope.Info, st ast.Stmt, dead deadSet) (out []ast.Stmt, ok bool)
 		case len(t.Targets) != len(t.Values):
 			return nil, false
 		}
-		// Partly dead with one value per target: drop the dead pairs, as
-		// long as dropping their values changes nothing.
+		// Some targets are dead, and each target has one value.
+		// Drop the dead pairs only if the drop of their values changes nothing.
 		var targets, values []ast.Expr
 		for i, target := range t.Targets {
 			if !isDeadIdent(target) {
@@ -177,17 +181,16 @@ func plan(info *scope.Info, st ast.Stmt, dead deadSet) (out []ast.Stmt, ok bool)
 				return nil, false
 			}
 		}
-		// a new node, because deletable calls plan before anything is
-		// actually being rewritten
+		// Make a new node, because deletable calls plan before any change occurs.
 		return []ast.Stmt{&ast.Assign{Span: t.Span, Targets: targets, Values: values}}, true
 	}
 	return keep, true
 }
 
-// effects turns the values of a fully dead local or assignment into the
-// statements that still have to run: pure values vanish, calls become call
-// statements. Anything else (a + b, t.x, ...) might have an effect that
-// can't be written as a statement, so it fails.
+// effects converts the values of a fully dead local or assignment into the statements that must still run.
+// Pure values go away, and calls become call statements.
+// Other values, such as a + b or t.x, can have an effect that no statement can express.
+// For these values, effects fails.
 func effects(info *scope.Info, values []ast.Expr) ([]ast.Stmt, bool) {
 	var out []ast.Stmt
 	for _, v := range values {
@@ -203,8 +206,8 @@ func effects(info *scope.Info, values []ast.Expr) ([]ast.Stmt, bool) {
 	return out, true
 }
 
-// isDead reports whether sym is a kind this pass may delete and nothing
-// reads it. A local function calling itself doesn't count as a read.
+// isDead reports whether this pass can delete sym and no code reads sym.
+// A call from a local function to itself is not a read.
 func isDead(sym *scope.Symbol, owner map[*ast.Ident]ast.Stmt) bool {
 	if sym == nil || sym.Decl == nil || !removableKind(sym.Kind) {
 		return false
@@ -231,14 +234,15 @@ func isDead(sym *scope.Symbol, owner map[*ast.Ident]ast.Stmt) bool {
 	return true
 }
 
-// removableKind reports whether symbols of kind k may be deleted at all.
-// Only Local and LocalFunc qualify (not globals, params, for-loop vars, self).
+// removableKind reports whether the pass can delete symbols of kind k.
+// Only Local and LocalFunc are removable. Globals, parameters, loop variables and self are not.
 func removableKind(k scope.Kind) bool {
 	return k == scope.Local || k == scope.LocalFunc
 }
 
-// pure reports whether evaluating e can't do anything observable: no calls,
-// no errors, no metamethods. It's conservative; when unsure, it says false.
+// pure reports whether the evaluation of e can do nothing that the program can see:
+// no calls, no errors and no metamethods.
+// pure is conservative. When it is not sure, it returns false.
 func pure(info *scope.Info, e ast.Expr) bool {
 	switch t := e.(type) {
 	case nil:
@@ -246,7 +250,7 @@ func pure(info *scope.Info, e ast.Expr) bool {
 	case *ast.Nil, *ast.Bool, *ast.Number, *ast.String, *ast.Vararg, *ast.Func:
 		return true
 	case *ast.Ident:
-		// a global read can go through an environment metamethod
+		// A global read can use a metamethod of the environment.
 		sym := info.Symbols[t]
 		return sym != nil && sym.Kind != scope.Global
 	case *ast.Paren:
@@ -285,8 +289,8 @@ func pure(info *scope.Info, e ast.Expr) bool {
 	return false
 }
 
-// safeKey reports whether e is fine as a [key] in a table constructor.
-// [nil] and [0/0] raise an error, so only plain literals are allowed.
+// safeKey reports whether e is safe as a [key] in a table constructor.
+// [nil] and [0/0] cause an error, so only plain literals are safe.
 func safeKey(e ast.Expr) bool {
 	switch e.(type) {
 	case *ast.String, *ast.Bool, *ast.Number:
@@ -295,8 +299,8 @@ func safeKey(e ast.Expr) bool {
 	return false
 }
 
-// numeric reports whether e is arithmetic on number literals only, like
-// 1 / 0 or -1. Arithmetic on plain numbers never errors in Luau.
+// numeric reports whether e is arithmetic on number literals only, such as 1 / 0 or -1.
+// Arithmetic on plain numbers never causes an error in Luau.
 func numeric(e ast.Expr) bool {
 	switch t := e.(type) {
 	case *ast.Number:
@@ -306,7 +310,8 @@ func numeric(e ast.Expr) bool {
 	case *ast.Unary:
 		return t.Op == ast.OpNeg && numeric(t.X)
 	case *ast.Binary:
-		if t.Op > ast.OpPow { // OpAdd..OpPow are the arithmetic ops
+		// OpAdd through OpPow are the arithmetic operators.
+		if t.Op > ast.OpPow {
 			return false
 		}
 		return numeric(t.L) && numeric(t.R)

@@ -1,49 +1,47 @@
 package ast
 
-// ---------------------------------------------------------------------------
-// Rewriting
+// Rewrite walks e like Inspect, but it can replace nodes.
+// It rewrites the children of e first. Then it returns callback(e).
+// Rewrite also rewrites the expressions in function bodies, but it keeps the statements.
 //
-// Rewrite and RewriteBlock walk a tree like Inspect, but they can replace what
-// they visit. A node's children are rewritten first, then the node itself is
-// handed to the callback, and whatever the callback returns takes its place:
-//
-//	RewriteBlock(block, func(e Expr) Expr {
-//		if n, ok := e.(*Number); ok && n.Raw == "1" {
-//			return &Number{Raw: "2"}
-//		}
-//		return e
-//	}, nil)
-//
-// Names that aren't expressions (the .name in x.name, a:method, bindings,
-// function names) are never handed to the callbacks.
-// ---------------------------------------------------------------------------
-
-// Rewrite rewrites e's children, then returns callback(e). Expressions inside
-// function bodies are rewritten too; the statements themselves are kept.
+// Rewrite does not give names that are not expressions to the callback.
+// These names are the name in x.name, the method in a:m, bindings and function names.
 func Rewrite(e Expr, callback func(expr Expr) Expr) Expr {
 	r := rewriter{expr: callback}
 	return r.rewrite(e)
 }
 
-// RewriteBlock rewrites b in place: every expression with expr, then every
-// statement with stmt. stmt returns what the statement becomes: nothing
-// deletes it, several replace it with all of them. Either callback may be nil.
+// RewriteBlock changes b in place.
+// It gives each expression to expr and then each statement to stmt.
+// The statement is replaced by the slice that stmt returns.
+// An empty slice deletes the statement.
+// expr and stmt can be nil.
+//
+// Example: replace each literal 1 with 2.
+//
+//	RewriteBlock(block, func(e Expr) Expr {
+//	    if n, ok := e.(*Number); ok && n.Raw == "1" {
+//	        return &Number{Raw: "2"}
+//	    }
+//	    return e
+//	}, nil)
 func RewriteBlock(b *Block, expr func(Expr) Expr, stmt func(Stmt) []Stmt) {
 	r := rewriter{expr: expr, stmt: stmt}
 	r.block(b)
 }
 
+// rewriter holds the callbacks for one call to Rewrite or RewriteBlock.
 type rewriter struct {
 	expr func(Expr) Expr
 	stmt func(Stmt) []Stmt
 }
 
+// rewrite rewrites the children of e, then gives e to r.expr.
+// Leaf expressions have no children, so they have no case.
 func (r *rewriter) rewrite(e Expr) Expr {
 	if e == nil {
 		return nil
 	}
-	// Leaves (Nil, Bool, Number, String, Vararg, Ident) have no children, so
-	// they have no case.
 	switch e := e.(type) {
 	case *Interp:
 		r.exprs(e.Exprs)
@@ -69,7 +67,7 @@ func (r *rewriter) rewrite(e Expr) Expr {
 		r.funcBody(e.Body)
 	case *Table:
 		for _, item := range e.Items {
-			item.Key = r.rewrite(item.Key) // nil unless ItemKeyed
+			item.Key = r.rewrite(item.Key)
 			item.Value = r.rewrite(item.Value)
 		}
 	case *IfExpr:
@@ -87,15 +85,15 @@ func (r *rewriter) rewrite(e Expr) Expr {
 	return r.expr(e)
 }
 
-// exprs rewrites es in place.
+// exprs rewrites each item of es in place.
 func (r *rewriter) exprs(es []Expr) {
 	for i := range es {
 		es[i] = r.rewrite(es[i])
 	}
 }
 
-// block rewrites each statement's children, then the statement itself, and
-// collects what stmt returns into a new Stmts.
+// block rewrites the children of each statement, then the statement.
+// It collects the results of r.stmt into a new Stmts slice.
 func (r *rewriter) block(b *Block) {
 	if b == nil {
 		return
@@ -112,6 +110,7 @@ func (r *rewriter) block(b *Block) {
 	b.Stmts = out
 }
 
+// children rewrites the expressions and blocks inside s.
 func (r *rewriter) children(s Stmt) {
 	switch s := s.(type) {
 	case *Local:
@@ -143,11 +142,11 @@ func (r *rewriter) children(s Stmt) {
 			ei.Cond = r.rewrite(ei.Cond)
 			r.block(ei.Body)
 		}
-		r.block(s.Else) // nil if there's no else
+		r.block(s.Else)
 	case *NumericFor:
 		s.Start = r.rewrite(s.Start)
 		s.Stop = r.rewrite(s.Stop)
-		s.Step = r.rewrite(s.Step) // nil if omitted
+		s.Step = r.rewrite(s.Step)
 		r.block(s.Body)
 	case *GenericFor:
 		r.exprs(s.Exprs)
@@ -157,6 +156,7 @@ func (r *rewriter) children(s Stmt) {
 	}
 }
 
+// funcBody rewrites the body block of f.
 func (r *rewriter) funcBody(f *FuncBody) {
 	if f != nil {
 		r.block(f.Body)

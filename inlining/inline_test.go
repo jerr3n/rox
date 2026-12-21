@@ -13,6 +13,7 @@ import (
 	"github.com/jerr3n/rox/scope"
 )
 
+// parse lexes and parses code, and stops the test on an error.
 func parse(t *testing.T, code string) *ast.Block {
 	t.Helper()
 	lex, err := lexer.Lexer(code, nil)
@@ -26,10 +27,12 @@ func parse(t *testing.T, code string) *ast.Block {
 	return block
 }
 
+// render prints b in pretty mode.
 func render(b *ast.Block) string {
 	return printer.Printer(b, printer.Config{Indent: "\t"}, nil)
 }
 
+// TestCandidates checks which functions findCandidates accepts, and their return shape and count.
 func TestCandidates(t *testing.T) {
 	cases := []struct {
 		code    string
@@ -70,6 +73,8 @@ func TestCandidates(t *testing.T) {
 	}
 }
 
+// TestInlineExample inlines the processing example.
+// No call to the inlined functions must remain outside their declarations.
 func TestInlineExample(t *testing.T) {
 	src, err := os.ReadFile("example/processing_monofile/main.luau")
 	if err != nil {
@@ -92,6 +97,8 @@ func TestInlineExample(t *testing.T) {
 	}
 }
 
+// TestInlineKeepsBehaviour runs each test/*.luau file with luau, before and after Inline.
+// The two outputs must be the same. The test skips itself when luau is not on PATH.
 func TestInlineKeepsBehaviour(t *testing.T) {
 	luau, err := exec.LookPath("luau")
 	if err != nil {

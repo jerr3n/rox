@@ -9,6 +9,9 @@ import (
 	"github.com/jerr3n/rox/scope"
 )
 
+// alias matches the statement "local x = y", where y is a declared variable.
+// The code must not assign x or y after the declaration.
+// alias returns the symbols of x and y.
 func alias(stmt ast.Stmt, info *scope.Info) (x, y *scope.Symbol, ok bool) {
 	local, localOk := stmt.(*ast.Local)
 	if !localOk || len(local.Names) != 1 || len(local.Values) != 1 {
@@ -26,6 +29,14 @@ func alias(stmt ast.Stmt, info *scope.Info) (x, y *scope.Symbol, ok bool) {
 	ok = true
 	return
 }
+
+// chooseName selects one name for all symbols in group and takes it in ix.
+// It tries the names of the symbols in this order:
+//   - names that do not start with "__mod_"
+//   - names that more symbols in the group use
+//   - alphabetical order
+//
+// It returns false when no name is free for the full group.
 func chooseName(ix *scope.Index, group map[*scope.Symbol]bool) (string, bool) {
 	counts := map[string]int{}
 	for s := range group {
@@ -52,6 +63,7 @@ func chooseName(ix *scope.Index, group map[*scope.Symbol]bool) (string, bool) {
 	return "", false
 }
 
+// modRank returns 1 for a name that the bundler made, and 0 for other names.
 func modRank(name string) int {
 	if strings.HasPrefix(name, "__mod_") {
 		return 1
@@ -59,6 +71,10 @@ func modRank(name string) int {
 	return 0
 }
 
+// inlineOnce does one round of InlineAliases.
+// It groups each alias x with its source y.
+// It then gives all symbols in a group the same name and deletes the alias statements.
+// It reports whether it deleted a statement.
 func inlineOnce(block *ast.Block) bool {
 	ix := scope.NewIndex(block)
 	type found struct {
@@ -95,6 +111,7 @@ func inlineOnce(block *ast.Block) bool {
 
 	del := map[ast.Stmt]bool{}
 	for _, y := range order {
+		// y is itself an alias. A later round processes this group.
 		if isX[y] {
 			continue
 		}
@@ -119,6 +136,9 @@ func inlineOnce(block *ast.Block) bool {
 	return len(del) > 0
 }
 
+// InlineAliases removes "local x = y" statements and renames x to the name of y.
+// It repeats until a round changes nothing.
+// After the rename, each use of x refers to y.
 func InlineAliases(block *ast.Block) *ast.Block {
 	for inlineOnce(block) {
 	}

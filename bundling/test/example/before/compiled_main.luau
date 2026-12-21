@@ -1,53 +1,53 @@
-local InvTau = 0.15915494309189535
-local Tau = 6.283185307179586
-local Pi = 3.141592653589793
-for numeratorCoefficient = 1, 2400 do
+local l = 0.15915494309189535
+local m = 6.283185307179586
+local n = 3.141592653589793
+for o = 1, 2400 do
 	do
-		local n_5 = (Pi * numeratorCoefficient) / 1200
-		local t_2 = n_5 * InvTau
-		local floor_result
+		local p = (n * o) / 1200
+		local f = p * l
+		local b
 		do
-			local n_6 = t_2 + 0.5
-			if n_6 == 1 / 0 or n_6 == -1 / 0 then
-				floor_result = n_6
+			local a = f + 0.5
+			if a == 1 / 0 or a == -1 / 0 then
+				b = a
 			else
-				floor_result = n_6 - n_6 % 1
+				b = a - a % 1
 			end
 		end
-		local z_2 = (t_2 - floor_result) * Tau
+		local q = (f - b) * m
 		do
-			local a_2 = 0
-			local b_2 = 10
-			local r_3 = 0
-			for i_3 = a_2, b_2 do
-				local f_result
+			local r = 0
+			local s = 10
+			local g = 0
+			for t = r, s do
+				local h
 				do
-					local j_3 = i_3
-					local pow_result_3
+					local c = t
+					local i
 					do
-						local x_4 = -1
-						local n_10 = j_3
-						pow_result_3 = x_4 ^ n_10
+						local u = -1
+						local v = c
+						i = u ^ v
 					end
-					local pow_result_4
+					local j
 					do
-						local x_5 = z_2
-						local n_11 = 2 * j_3 + 1
-						pow_result_4 = x_5 ^ n_11
+						local w = q
+						local x = 2 * c + 1
+						j = w ^ x
 					end
-					local factorial_result_2
+					local k
 					do
-						local n_12 = 2 * j_3 + 1
-						assert(n_12 >= 0 and n_12 % 1 == 0, "n must be a non-negative integer")
-						local r_5 = 1
-						for i_5 = 1, n_12 do
-							r_5 = r_5 * i_5
+						local d = 2 * c + 1
+						assert(d >= 0 and d % 1 == 0, "n must be a non-negative integer")
+						local e = 1
+						for y = 1, d do
+							e = e * y
 						end
-						factorial_result_2 = r_5
+						k = e
 					end
-					f_result = pow_result_3 * pow_result_4 / factorial_result_2
+					h = i * j / k
 				end
-				r_3 += f_result
+				g += h
 			end
 		end
 	end

@@ -1,34 +1,26 @@
 package ast
 
-// ---------------------------------------------------------------------------
-// Walking and matching
+// Inspect calls f on n and then on each child of n.
+// The order is depth first, in source order.
+// If f returns false, Inspect does not visit the children of n.
 //
-// Inspect visits every node in a tree, and IsPath / CallTo recognise common
-// shapes. Together they find a pattern anywhere in the tree:
+// f can change n before it returns, for example to replace items in Block.Stmts.
+// Inspect then visits the new children.
+//
+// Example: find each call to math.random.
 //
 //	Inspect(block, func(n Node) bool {
-//		if call, ok := CallTo(n, "math.random"); ok {
-//			// found one; call.Args holds the arguments
-//		}
-//		return true
+//	    if call, ok := CallTo(n, "math.random"); ok {
+//	        use(call.Args)
+//	    }
+//	    return true
 //	})
-// ---------------------------------------------------------------------------
-
-// Inspect calls f on n, then on each of n's children, depth first in source
-// order. If f returns false, n's children are skipped.
-//
-// f may change the node it is given before returning, e.g. replace entries in
-// a *Block's Stmts. Inspect then walks the new children, not the old ones.
-
-// Inspect visits each node in a tree, calls f(n) on it, if f(n) returns false, breaks inspect, otherwise continue on true return. returns if n is nil
 func Inspect(n Node, f func(Node) bool) {
 	if n == nil || !f(n) {
 		return
 	}
-	// Leaves (Nil, Bool, Number, String, Vararg, Ident, Attribute) have no
-	// children, so they have no case.
+	// Leaf nodes have no children, so they have no case here.
 	switch n := n.(type) {
-	// Expressions
 	case *Interp:
 		inspectExprs(n.Exprs, f)
 	case *Field:
@@ -67,7 +59,6 @@ func Inspect(n Node, f func(Node) bool) {
 		}
 		Inspect(n.Else, f)
 
-	// Statements
 	case *Local:
 		for _, b := range n.Names {
 			Inspect(b, f)
@@ -123,7 +114,6 @@ func Inspect(n Node, f func(Node) bool) {
 	case *Return:
 		inspectExprs(n.Values, f)
 
-	// Support structs
 	case *Block:
 		for _, s := range n.Stmts {
 			Inspect(s, f)
@@ -162,33 +152,32 @@ func Inspect(n Node, f func(Node) bool) {
 	}
 }
 
+// inspectExprs calls Inspect on each expression in exprs.
 func inspectExprs(exprs []Expr, f func(Node) bool) {
 	for _, e := range exprs {
 		Inspect(e, f)
 	}
 }
 
-// inspectBlock skips nil blocks, like an If with no else. Passing a nil
-// *Block straight to Inspect would hand f a non-nil Node holding a nil
-// pointer.
+// inspectBlock calls Inspect on b only when b is not nil.
+// A nil *Block in a Node interface is not equal to nil, so f would get a nil pointer.
 func inspectBlock(b *Block, f func(Node) bool) {
 	if b != nil {
 		Inspect(b, f)
 	}
 }
 
-// IsPath reports whether n is the plain chain of names path, e.g.
-// IsPath(n, "math.random") matches the expression `math.random`.
-//
-// It only looks at names, so it can't tell the global `math` from a local
-// that shadows it.
+// IsPath reports whether n is the chain of names in path.
+// For example, IsPath(n, "math.random") matches the expression math.random.
+// IsPath compares names only. It cannot tell a global from a local with the same name.
 func IsPath(n Node, path string) bool {
 	e, ok := n.(Expr)
 	return ok && pathName(e) == path
 }
 
-// CallTo returns n as a *Call if it calls path, e.g. CallTo(n, "table.insert")
-// matches `table.insert(t, v)`. Method calls like `obj:f()` never match.
+// CallTo returns n as a *Call if n calls path.
+// For example, CallTo(n, "table.insert") matches table.insert(t, v).
+// A method call such as obj:f() never matches.
 func CallTo(n Node, path string) (*Call, bool) {
 	call, ok := n.(*Call)
 	if !ok || !IsPath(call.Fn, path) {

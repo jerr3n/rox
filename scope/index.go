@@ -6,16 +6,11 @@ import (
 	"github.com/jerr3n/rox/ast"
 )
 
-// ---------------------------------------------------------------------------
-// Index
+// Index holds the resolve info of a file and the names that are in use.
+// Passes that rename symbols or make new names use it.
+// A name is in use when a symbol in the file has it, or when a pass took it after NewIndex.
 //
-// Index is a file's resolve info plus which names are in use, for passes that
-// rename symbols or make up new ones. A name is in use if any symbol in the
-// file has it, or if a pass has taken it since the Index was made.
-//
-// An Index goes stale when the tree changes; make a new one each round.
-// ---------------------------------------------------------------------------
-
+// An Index is not correct after the tree changes. Make a new Index for each round.
 type Index struct {
 	Info   *Info
 	byName map[string][]*Symbol
@@ -50,8 +45,8 @@ func NewIndex(block *ast.Block) *Index {
 	}
 }
 
-// IsFree reports whether name can be used without clashing: nobody has taken
-// it, and every symbol that already has it is in allowed.
+// IsFree reports whether name is safe to use.
+// No pass took name, and each symbol that has name is in allowed.
 func (ix *Index) IsFree(name string, allowed map[*Symbol]bool) bool {
 	if ix.taken[name] {
 		return false
@@ -64,13 +59,14 @@ func (ix *Index) IsFree(name string, allowed map[*Symbol]bool) bool {
 	return true
 }
 
-// Take marks name as used, so IsFree and FreshName won't hand it out again.
+// Take marks name as used, so IsFree and FreshName do not give it again.
 func (ix *Index) Take(name string) {
 	ix.taken[name] = true
 }
 
-// FreshName returns base if it's free, or else the first free base_2,
-// base_3, ..., and takes it.
+// FreshName returns base if it is free.
+// If not, it returns the first free name of base_2, base_3, and so on.
+// FreshName takes the name that it returns.
 func (ix *Index) FreshName(base string) string {
 	if ix.IsFree(base, nil) {
 		ix.Take(base)

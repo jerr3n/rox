@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,18 +15,17 @@ import (
 	"github.com/jerr3n/rox/printer"
 )
 
-// Each test parses one file in test/. For checkAST, test/NAME.luau is
-// compared against test/NAME.ast, which is the tree printed by ast.Dump.
-// For checkError (the err_*.luau files) there is no .ast file; Parser only
-// has to return an error.
+// Each test parses one file in test/.
+// checkAST compares test/NAME.luau with test/NAME.ast, which holds the tree that ast.Dump prints.
+// checkError reads the err_*.luau files. These files have no .ast file. Parser must only return an error.
 //
-// go test ./parser -v prints every tree, so you can see what the parser
-// built. go test ./parser -update rewrites the .ast files from the parser's
-// current output. Only do that once the parser is right, and read the diff.
+// The command "go test ./parser -v" prints each tree, so you can see what the parser built.
+// The command "go test ./parser -update" writes the .ast files again from the current parser output.
+// Use it only when the parser is correct, and read the diff.
 var update = flag.Bool("update", false, "rewrite test/*.ast from the parser's output")
 
-// parse lexes and parses in, but turns a panic or a hang into a normal test
-// failure instead of crashing or freezing the whole test run.
+// parse lexes and parses in.
+// A panic or a hang becomes a test failure, and the test run continues.
 func parse(t *testing.T, in string) (*ast.Block, error) {
 	t.Helper()
 	toks, err := lexer.Lexer(in, nil)
@@ -58,10 +58,7 @@ func parse(t *testing.T, in string) (*ast.Block, error) {
 	return nil, nil
 }
 
-// ---------------------------------------------------------------------------
-// Golden-file checks
-// ---------------------------------------------------------------------------
-
+// readSource returns the contents of test/NAME.luau.
 func readSource(t *testing.T, name string) string {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("test", name+".luau"))
@@ -71,8 +68,8 @@ func readSource(t *testing.T, name string) string {
 	return string(src)
 }
 
-// diffLines reports the first line where got and want differ, with a few
-// lines of context, rather than dumping both trees in full.
+// diffLines returns the first line where got and want are different, with some lines around it.
+// It does not print the two full trees.
 func diffLines(got, want string) string {
 	g := strings.Split(strings.TrimRight(got, "\n"), "\n")
 	w := strings.Split(strings.TrimRight(want, "\n"), "\n")
@@ -100,8 +97,7 @@ func diffLines(got, want string) string {
 	return fmt.Sprintf("first difference at line %d\n got:\n%s want:\n%s", i+1, window(g), window(w))
 }
 
-// checkAST parses test/NAME.luau and compares the printed tree against
-// test/NAME.ast.
+// checkAST parses test/NAME.luau and compares the printed tree with test/NAME.ast.
 func checkAST(t *testing.T, name string) {
 	t.Helper()
 	block, err := parse(t, readSource(t, name))
@@ -127,8 +123,7 @@ func checkAST(t *testing.T, name string) {
 	}
 }
 
-// checkError parses test/NAME.luau and only requires that Parser returns an
-// error.
+// checkError parses test/NAME.luau and requires only that Parser returns an error.
 func checkError(t *testing.T, name string) {
 	t.Helper()
 	block, err := parse(t, readSource(t, name))
@@ -159,8 +154,8 @@ func TestErrMissingExpr(t *testing.T)       { checkError(t, "err_missing_expr") 
 func TestErrIfExprNoElse(t *testing.T)      { checkError(t, "err_if_expr_no_else") }
 func TestErrStatementAfterRet(t *testing.T) { checkError(t, "err_statement_after_return") }
 
-// TestSpans checks that every top-level statement in every test file has a
-// sensible span: inside the source, not empty, and after the one before it.
+// TestSpans checks the span of each top-level statement in each test file.
+// The span must be in the source, must not be empty, and must come after the span before it.
 func TestSpans(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("test", "[0-9]*.luau"))
 	if err != nil {
@@ -186,8 +181,8 @@ func TestSpans(t *testing.T) {
 	}
 }
 
-// TestStatementSpanText checks that a statement's span covers exactly its
-// own source text, for one example of each kind.
+// TestStatementSpanText checks that the span of a statement covers only its own source text.
+// There is one example of each statement kind.
 func TestStatementSpanText(t *testing.T) {
 	tests := []string{
 		"local a, b = 1, 2",
@@ -206,8 +201,8 @@ func TestStatementSpanText(t *testing.T) {
 		"return a, b",
 	}
 	for _, src := range tests {
-		// a trailing statement makes sure the span stops at the right place,
-		// except after return, which has to be last
+		// A statement after the example lets the test check that the span stops at the correct position.
+		// A return statement must be last, so it gets no statement after it.
 		in := src + "\nbreak"
 		if strings.HasPrefix(src, "return") {
 			in = src
@@ -224,9 +219,10 @@ func TestStatementSpanText(t *testing.T) {
 	}
 }
 
-// checkRoundTrip parses src, prints it with the printer, parses that output,
-// and requires both trees to be the same. ast.Dump leaves out spans, so the
-// printer is free to change spacing and layout. Both modes are checked.
+// checkRoundTrip parses src, prints it with the printer, and parses the output again.
+// The two trees must be the same.
+// ast.Dump does not include spans, so the printer can change spaces and layout.
+// The test checks both printer modes.
 func checkRoundTrip(t *testing.T, src string) {
 	t.Helper()
 	block, err := parse(t, src)
@@ -256,6 +252,8 @@ func checkRoundTrip(t *testing.T, src string) {
 	}
 }
 
+// TestRoundTrip checks statements, precedence, tokens that minify must keep apart,
+// strings, tables, functions and the guard against an ambiguous call.
 func TestRoundTrip(t *testing.T) {
 	for _, src := range []string{
 		`print("hi")`,
@@ -264,7 +262,6 @@ func TestRoundTrip(t *testing.T) {
 		`obj:method(1, nil, true)`,
 		`t[k]("s")`,
 
-		// statements
 		`local x, y = 1, 2`,
 		`local z`,
 		`a, b.c, d[1] = 1, 2, 3`,
@@ -279,7 +276,6 @@ func TestRoundTrip(t *testing.T) {
 		`local function f(a, ...) return a, ... end`,
 		`function a.b:c() return end`,
 
-		// precedence
 		`x = -(-a)`,
 		`x = - -a`,
 		`x = a - -b`,
@@ -300,17 +296,14 @@ func TestRoundTrip(t *testing.T) {
 		`x = (if a then b else c) + 1`,
 		`x = if a then b elseif c then d else e`,
 
-		// tokens minify must keep apart
 		`x = 1 .. 2`,
 		`x = a .. .5`,
 		`x = a .. ...`,
 		`x = 0x1F and 1e3 or 1.5`,
 
-		// strings
 		`x = "a\"b\\c\nd\te\0f\127g"`,
 		`x = "\0011"`,
 
-		// tables and functions
 		`x = {}`,
 		`x = {1, 2, a = 3, [k] = 4}`,
 		`for i = #t, 1, -1 do end`,
@@ -318,7 +311,6 @@ func TestRoundTrip(t *testing.T) {
 		`x = {f = function(a) return a end, {1}}`,
 		`f(function() return 1 end)`,
 
-		// the ambiguous-call guard
 		`local a = b; (f)()`,
 		`f(); (g).x = 1`,
 		`x = y; (z):m()`,
@@ -328,7 +320,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
-// TestRoundTripFiles round-trips every parser test file.
+// TestRoundTripFiles runs checkRoundTrip on each parser test file.
 func TestRoundTripFiles(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("test", "[0-9]*.luau"))
 	if err != nil {
@@ -337,5 +329,45 @@ func TestRoundTripFiles(t *testing.T) {
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".luau")
 		t.Run(name, func(t *testing.T) { checkRoundTrip(t, readSource(t, name)) })
+	}
+}
+
+// TestInterpolatedStrings checks the parts and the expressions of interpolated strings.
+func TestInterpolatedStrings(t *testing.T) {
+	parse := func(src string) (*ast.Block, error) {
+		toks, err := lexer.Lexer(src, nil)
+		if err != nil {
+			return nil, err
+		}
+		return Parser(*toks, nil)
+	}
+	block, err := parse("local s = `hi {name}, {n + 1} \\u{41}\\n{ {1} }!`")
+	if err != nil {
+		t.Fatal(err)
+	}
+	interp, ok := block.Stmts[0].(*ast.Local).Values[0].(*ast.Interp)
+	if !ok {
+		t.Fatalf("value is %T, want *ast.Interp", block.Stmts[0].(*ast.Local).Values[0])
+	}
+	if want := []string{"hi ", ", ", " A\n", "!"}; !slices.Equal(interp.Parts, want) {
+		t.Errorf("Parts = %q, want %q", interp.Parts, want)
+	}
+	if len(interp.Exprs) != 3 {
+		t.Fatalf("got %d expressions, want 3", len(interp.Exprs))
+	}
+	if _, ok := interp.Exprs[1].(*ast.Binary); !ok {
+		t.Errorf("Exprs[1] is %T, want *ast.Binary", interp.Exprs[1])
+	}
+	if _, ok := interp.Exprs[2].(*ast.Table); !ok {
+		t.Errorf("Exprs[2] is %T, want *ast.Table", interp.Exprs[2])
+	}
+	if src := "local s = `hi {name}, {n + 1} \\u{41}\\n{ {1} }!`"; interp.Pos() != 10 || int(interp.End()) != len(src) {
+		t.Errorf("span = %d..%d, want 10..%d", interp.Pos(), interp.End(), len(src))
+	}
+
+	for _, bad := range []string{"local s = `a{x", "local s = `a{}`", "local s = `a{x y}`"} {
+		if _, err := parse(bad); err == nil {
+			t.Errorf("%q should fail to parse", bad)
+		}
 	}
 }

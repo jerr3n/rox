@@ -5,8 +5,15 @@ import (
 	"github.com/jerr3n/rox/scope"
 )
 
+// wantAll means that the caller uses all values of an expression.
 const wantAll = -1
 
+// lifter finds calls to candidates in one statement and expands them.
+// It visits the expressions in the order that Luau evaluates them.
+// prelude collects the statements that go before the statement.
+// stopped is true after an expression that can have a side effect.
+// After that point, a call cannot move into the prelude,
+// because it would then run before the side effect.
 type lifter struct {
 	ix      *scope.Index
 	cands   map[*scope.Symbol]*candidate
@@ -15,12 +22,18 @@ type lifter struct {
 	changed bool
 }
 
+// liftStmt expands the candidate calls in st.
+// It returns the prelude statements and then st.
+// It also reports whether it changed something.
 func liftStmt(ix *scope.Index, cands map[*scope.Symbol]*candidate, st ast.Stmt) ([]ast.Stmt, bool) {
 	l := lifter{ix: ix, cands: cands}
 	out := l.stmt(st)
 	return append(l.prelude, out...), l.changed
 }
 
+// stmt expands the candidate calls in the expressions of st.
+// It does not go into nested blocks. inlineOnce visits those blocks separately.
+// stmt removes a call statement when it inlines the full call.
 func (l *lifter) stmt(st ast.Stmt) []ast.Stmt {
 	switch t := st.(type) {
 	case *ast.Local:
@@ -57,6 +70,9 @@ func (l *lifter) stmt(st ast.Stmt) []ast.Stmt {
 	return []ast.Stmt{st}
 }
 
+// expr expands the candidate calls in e. want is the number of values that the caller uses.
+// The right side of "and" and "or" and the branches of an if expression do not always run.
+// Thus expr does not expand calls in them.
 func (l *lifter) expr(e ast.Expr, want int) ast.Expr {
 	switch t := e.(type) {
 	case *ast.Call:
@@ -106,6 +122,7 @@ func (l *lifter) expr(e ast.Expr, want int) ast.Expr {
 	return e
 }
 
+// exprs expands the calls in es. The last expression gets lastWant, and the others get 1.
 func (l *lifter) exprs(es []ast.Expr, lastWant int) {
 	for i := range es {
 		w := 1
@@ -116,6 +133,8 @@ func (l *lifter) exprs(es []ast.Expr, lastWant int) {
 	}
 }
 
+// call expands call if it calls a candidate and no side effect came before it in the statement.
+// If not, it sets stopped, because the call can have a side effect.
 func (l *lifter) call(call *ast.Call, want int) ast.Expr {
 	saved := l.stopped
 	call.Fn = l.expr(call.Fn, 1)
@@ -142,12 +161,15 @@ func (l *lifter) call(call *ast.Call, want int) ast.Expr {
 	return call
 }
 
+// skip sets stopped when e has a call.
+// Use skip for an expression that the lifter does not visit.
 func (l *lifter) skip(e ast.Expr) {
 	if e != nil && hasCall(e) {
 		l.stopped = true
 	}
 }
 
+// callee returns the candidate that call calls, or nil.
 func (l *lifter) callee(call *ast.Call) *candidate {
 	id, ok := call.Fn.(*ast.Ident)
 	if !ok {
@@ -160,6 +182,8 @@ func (l *lifter) callee(call *ast.Call) *candidate {
 	return l.cands[sym]
 }
 
+// canExpand reports whether a call to c can expand where the caller uses want values.
+// When the caller uses all values, the body must return one value with a trailing return.
 func canExpand(c *candidate, want int) bool {
 	if want != wantAll {
 		return true
@@ -167,6 +191,7 @@ func canExpand(c *candidate, want int) bool {
 	return c.Shape == returnsTrailing && c.Returns == 1
 }
 
+// hasCall reports whether e has a call outside nested functions.
 func hasCall(e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -185,6 +210,8 @@ func hasCall(e ast.Expr) bool {
 	return found
 }
 
+// lastWant returns the number of values that the last expression must give.
+// When there are more names than values, the last value fills the rest.
 func lastWant(names, values int) int {
 	if names > values {
 		return wantAll

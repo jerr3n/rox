@@ -22,10 +22,11 @@ func index(t *testing.T, code string) *Index {
 
 func TestFreshName(t *testing.T) {
 	ix := index(t, "local x = 1\nlocal x_2 = x\nprint(y)")
-	// x and x_2 are locals, y and print are globals
+	// x and x_2 are locals. y and print are globals.
 	for _, tc := range []struct{ base, want string }{
 		{"z", "z"},
-		{"z", "z_2"}, // the first z was taken
+		// A pass took the first z.
+		{"z", "z_2"},
 		{"x", "x_3"},
 		{"y", "y_2"},
 	} {

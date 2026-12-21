@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jerr3n/rox/ast"
@@ -12,33 +11,48 @@ import (
 	"github.com/jerr3n/rox/parser"
 )
 
-// Output of `rojo sourcemap` (Rojo 7.7) for this layout:
+// testProject is a Verde project with this layout:
 //
-//	src/shared/Signal.luau        -> ReplicatedStorage.Shared.Signal
-//	src/shared/Signal.meta.json
-//	src/shared/Util/init.luau     -> ReplicatedStorage.Shared.Util
-//	src/shared/Util/Strings.luau  -> ReplicatedStorage.Shared.Util.Strings
-//	src/server/main.server.luau   -> ServerScriptService.Server.main
-const sourcemapJSON = `{"name":"demo","className":"DataModel","filePaths":["default.project.json"],"children":[{"name":"ReplicatedStorage","className":"ReplicatedStorage","children":[{"name":"Shared","className":"Folder","children":[{"name":"Signal","className":"ModuleScript","filePaths":["src/shared/Signal.luau","src/shared/Signal.meta.json"]},{"name":"Util","className":"ModuleScript","filePaths":["src/shared/Util/init.luau"],"children":[{"name":"Strings","className":"ModuleScript","filePaths":["src/shared/Util/Strings.luau"]}]}]}]},{"name":"ServerScriptService","className":"ServerScriptService","children":[{"name":"Server","className":"Folder","children":[{"name":"main","className":"Script","filePaths":["src/server/main.server.luau"]}]}]}]}`
+//	rs/Shared/Signal.luau              -> ReplicatedStorage.Shared.Signal
+//	rs/Shared/Signal.ModuleScript.inst.json
+//	rs/Shared/Util/index.luau          -> ReplicatedStorage.Shared.Util
+//	rs/Shared/Util/Strings.luau        -> ReplicatedStorage.Shared.Util.Strings
+//	rs/Shared/config.json              makes no instance
+//	sss/Server/main.server.luau        -> ServerScriptService.Server.main
+var testProject = map[string]string{
+	"project.yml": `version: 0
+name: demo
+sync:
+  - {instance: ReplicatedStorage, path: rs}
+  - {instance: ServerScriptService, path: sss}
+`,
+	"rs/Shared/Signal.luau":                   "",
+	"rs/Shared/Signal.ModuleScript.inst.json": "{}",
+	"rs/Shared/Util/index.luau":               "",
+	"rs/Shared/Util/Strings.luau":             "",
+	"rs/Shared/config.json":                   "{}",
+	"sss/Server/main.server.luau":             "",
+}
 
-func loadTestSourcemap(t *testing.T) *Sourcemap {
+func loadTestProject(t *testing.T) (*Project, string) {
 	t.Helper()
-	sm, err := ParseSourcemap(strings.NewReader(sourcemapJSON), "/proj")
+	dir := writeFiles(t, testProject)
+	proj, err := LoadProject(filepath.Join(dir, ProjectFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sm
+	return proj, dir
 }
 
 func TestFile(t *testing.T) {
-	sm := loadTestSourcemap(t)
+	proj, dir := loadTestProject(t)
 	tests := map[string]string{
-		"/proj/src/shared/Signal.luau":                 "ReplicatedStorage.Shared.Signal",
-		"/proj/src/shared/Util/init.luau":              "ReplicatedStorage.Shared.Util",
-		"/proj/src/server/../shared/Util/Strings.luau": "ReplicatedStorage.Shared.Util.Strings",
+		dir + "/rs/Shared/Signal.luau":              "ReplicatedStorage.Shared.Signal",
+		dir + "/rs/Shared/Util/index.luau":          "ReplicatedStorage.Shared.Util",
+		dir + "/sss/../rs/Shared/Util/Strings.luau": "ReplicatedStorage.Shared.Util.Strings",
 	}
 	for path, want := range tests {
-		inst := sm.File(path)
+		inst := proj.File(path)
 		if inst == nil {
 			t.Errorf("File(%q) = nil, want %s", path, want)
 			continue
@@ -47,24 +61,142 @@ func TestFile(t *testing.T) {
 			t.Errorf("File(%q) = %s, want %s", path, got, want)
 		}
 	}
-	if inst := sm.File("/proj/src/shared/Signal.meta.json"); inst != nil {
-		t.Errorf("meta.json should not be indexed, got %s", inst.FullName())
+	for _, name := range []string{"rs/Shared/Signal.ModuleScript.inst.json", "rs/Shared/config.json"} {
+		if inst := proj.File(filepath.Join(dir, name)); inst != nil {
+			t.Errorf("%s should not be indexed, got %s", name, inst.FullName())
+		}
 	}
-	if n := len(sm.Files()); n != 4 {
+	if n := len(proj.Files()); n != 4 {
 		t.Errorf("len(Files()) = %d, want 4", n)
 	}
 }
 
+// TestLoadProject uses each part of the Verde file layout.
+func TestLoadProject(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"project.yml": `version: 0
+name: game
+hooks: [{name: format}]
+sync:
+  - {instance: ReplicatedStorage, path: ./shared/}
+  - {instance: StarterPlayer/StarterPlayerScripts, path: local}
+  - {instance: StarterPlayer/StarterCharacterScripts, path: char}
+  - {instance: Workspace, path: world}
+  - {instance: ServerStorage, path: does/not/exist}
+ignore:
+  paths: ["**/*.skip.luau"]
+  instances: ["Workspace/Camera"]
+  classes: [Decal]
+`,
+		"shared/Util.luau":                    "",
+		"shared/50%off.luau":                  "",
+		"shared/a%2Fb.luau":                   "",
+		"shared/Shop/index.server.luau":       "",
+		"shared/Shop/Item.luau":               "",
+		"shared/Gate/index.client.luau":       "",
+		"shared/Car/index.Model.inst.json":    `{"props": {}}`,
+		"shared/Car/Seat.Seat.inst.json":      "{}",
+		"shared/Lamp.Part.inst.json":          "{}",
+		"shared/Part~3f.Part.inst.json":       `{"id": "x", "name": "Part"}`,
+		"shared/Main.server.luau":             "",
+		"shared/Main.Script.inst.json":        "{}",
+		"shared/Old.luau":                     "",
+		"shared/Old.ModuleScript.inst.json":   `{"name": "New"}`,
+		"shared/lib~1/index.Folder.inst.json": `{"name": "lib"}`,
+		"shared/data.json":                    "{}",
+		"shared/old.lua":                      "",
+		"shared/no.skip.luau":                 "",
+		"shared/pic.Decal.inst.json":          "{}",
+		"shared/package.lock.json":            "{}",
+		"shared/.luau":                        "",
+		"local/Client.client.luau":            "",
+		"char/Run.server.luau":                "",
+		"world/Camera/x.luau":                 "",
+		"world/Sky/Star.luau":                 "",
+	})
+	if err := os.Symlink(filepath.Join(dir, "shared/Util.luau"), filepath.Join(dir, "shared/link.luau")); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := LoadProject(filepath.Join(dir, ProjectFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `DataModel game
+  ReplicatedStorage ReplicatedStorage
+    ModuleScript 50%off  shared/50%off.luau
+    Model Car
+      Seat Seat
+    LocalScript Gate  shared/Gate/index.client.luau
+    Part Lamp
+    Script Main  shared/Main.server.luau
+    ModuleScript New  shared/Old.luau
+    Part Part
+    Script Shop  shared/Shop/index.server.luau
+      ModuleScript Item  shared/Shop/Item.luau
+    ModuleScript Util  shared/Util.luau
+    ModuleScript a/b  shared/a%2Fb.luau
+    Folder lib
+  StarterPlayer StarterPlayer
+    StarterPlayerScripts StarterPlayerScripts
+      LocalScript Client  local/Client.client.luau
+    StarterCharacterScripts StarterCharacterScripts
+      Script Run  char/Run.server.luau
+  Workspace Workspace
+    Folder Sky
+      ModuleScript Star  world/Sky/Star.luau
+  ServerStorage ServerStorage
+`
+	if got := Dump(proj); got != want {
+		t.Errorf("tree =\n%s\nwant:\n%s", got, want)
+	}
+	scripts := []string{"shared/Gate/index.client.luau", "shared/Main.server.luau", "shared/Shop/index.server.luau", "local/Client.client.luau", "char/Run.server.luau"}
+	for i, s := range scripts {
+		scripts[i] = filepath.Join(dir, s)
+	}
+	slices.Sort(scripts)
+	if got := proj.Scripts(); !slices.Equal(got, scripts) {
+		t.Errorf("Scripts() = %v, want %v", got, scripts)
+	}
+}
+
+func TestLoadProjectFails(t *testing.T) {
+	sync := func(path string) string {
+		return "version: 0\nsync:\n  - {instance: ReplicatedStorage, path: " + path + "}\n"
+	}
+	tests := map[string]map[string]string{
+		"not a Verde project": {"project.yml": "name: other\n"},
+		"later version":       {"project.yml": "version: 1\nsync:\n  - {instance: A, path: a}\n"},
+		"invalid yaml":        {"project.yml": "sync: ["},
+		"path outside":        {"project.yml": sync("../other")},
+		"path is the root":    {"project.yml": sync(".")},
+		"path is a file":      {"project.yml": sync("a"), "a": ""},
+		"bad instance":        {"project.yml": "version: 0\nsync:\n  - {instance: A//B, path: a}\n"},
+		"bad ignore pattern":  {"project.yml": "version: 0\nignore: {paths: ['[']}\nsync:\n  - {instance: A, path: a}\n", "a/x.luau": ""},
+		"index on a service":  {"project.yml": sync("a"), "a/index.luau": ""},
+		"two index files":     {"project.yml": sync("a"), "a/b/index.luau": "", "a/b/index.server.luau": ""},
+		"bad .inst.json":      {"project.yml": sync("a"), "a/Lamp.Part.inst.json": "{"},
+	}
+	for name, files := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadProject(filepath.Join(writeFiles(t, files), ProjectFile)); err == nil {
+				t.Error("LoadProject should fail")
+			}
+		})
+	}
+	if _, err := LoadProject(filepath.Join(t.TempDir(), ProjectFile)); err == nil {
+		t.Error("LoadProject of a missing file should fail")
+	}
+}
+
 func TestResolve(t *testing.T) {
-	sm := loadTestSourcemap(t)
-	const (
-		main = "/proj/src/server/main.server.luau"
-		util = "/proj/src/shared/Util/init.luau"
-	)
+	proj, dir := loadTestProject(t)
+	main := filepath.Join(dir, "sss/Server/main.server.luau")
+	util := filepath.Join(dir, "rs/Shared/Util/index.luau")
 	tests := []struct {
 		from string
 		code string
-		want string // "" means unresolved
+		// "" means that the require is unresolved.
+		want string
 	}{
 		{main, `require(game:GetService("ReplicatedStorage").Shared.Signal)`, "ReplicatedStorage.Shared.Signal"},
 		{main, `require(game.ReplicatedStorage.Shared.Util.Strings)`, "ReplicatedStorage.Shared.Util.Strings"},
@@ -75,9 +207,24 @@ func TestResolve(t *testing.T) {
 		{main, `require(script.Parent.Parent.Parent.ReplicatedStorage.Shared.Signal)`, "ReplicatedStorage.Shared.Signal"},
 		{main, `require((game.ReplicatedStorage).Shared.Signal)`, "ReplicatedStorage.Shared.Signal"},
 
-		// In init.luau, `script` is the directory's instance.
+		// In index.luau, script is the instance of the directory.
 		{util, `require(script.Strings)`, "ReplicatedStorage.Shared.Util.Strings"},
 		{util, `require(script.Parent.Signal)`, "ReplicatedStorage.Shared.Signal"},
+
+		// Locals are followed back to their values.
+		{main, `local RS = game:GetService("ReplicatedStorage") local Shared = RS:WaitForChild("Shared") require(Shared.Signal)`, "ReplicatedStorage.Shared.Signal"},
+		{main, `local s = script.Parent require(s.Parent.Parent.ReplicatedStorage.Shared.Signal)`, "ReplicatedStorage.Shared.Signal"},
+		{main, `require(game:FindService("ReplicatedStorage").Shared.Signal)`, "ReplicatedStorage.Shared.Signal"},
+		// config.json makes no instance.
+		{main, `require(game.ReplicatedStorage.Shared.config)`, ""},
+		// The code assigns RS again.
+		{main, `local RS = game.ReplicatedStorage RS = nil require(RS.Shared.Signal)`, ""},
+		// A local, which is followed.
+		{main, `local script = game.ReplicatedStorage require(script.Shared.Signal)`, "ReplicatedStorage.Shared.Signal"},
+		// This project has no Workspace.
+		{main, `local script = workspace require(script.Shared.Signal)`, ""},
+		// A parameter.
+		{main, `local function f(script) return require(script.Signal) end`, ""},
 
 		{main, `require(12345)`, ""},
 		{main, `require(game.ReplicatedStorage.Missing)`, ""},
@@ -88,7 +235,7 @@ func TestResolve(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.code, func(t *testing.T) {
-			reqs := sm.Requires(parse(t, tt.code), tt.from)
+			reqs := proj.Requires(parse(t, tt.code), tt.from)
 			if len(reqs) != 1 {
 				t.Fatalf("got %d requires, want 1", len(reqs))
 			}
@@ -127,24 +274,24 @@ func parse(t *testing.T, code string) *ast.Block {
 }
 
 func TestDump(t *testing.T) {
-	sm := loadTestSourcemap(t)
+	proj, dir := loadTestProject(t)
 	want := `DataModel demo
   ReplicatedStorage ReplicatedStorage
     Folder Shared
-      ModuleScript Signal  src/shared/Signal.luau
-      ModuleScript Util  src/shared/Util/init.luau
-        ModuleScript Strings  src/shared/Util/Strings.luau
+      ModuleScript Signal  rs/Shared/Signal.luau
+      ModuleScript Util  rs/Shared/Util/index.luau
+        ModuleScript Strings  rs/Shared/Util/Strings.luau
   ServerScriptService ServerScriptService
     Folder Server
-      Script main  src/server/main.server.luau
+      Script main  sss/Server/main.server.luau
 `
-	if got := Dump(sm); got != want {
-		t.Errorf("Dump(sm) =\n%s\nwant:\n%s", got, want)
+	if got := Dump(proj); got != want {
+		t.Errorf("Dump(proj) =\n%s\nwant:\n%s", got, want)
 	}
 
-	main := "/proj/src/server/main.server.luau"
-	reqs := sm.Requires(parse(t, `require(game.ReplicatedStorage.Shared.Signal) require(shared.X)`), main)
-	want = `Require → ReplicatedStorage.Shared.Signal  /proj/src/shared/Signal.luau
+	main := filepath.Join(dir, "sss/Server/main.server.luau")
+	reqs := proj.Requires(parse(t, `require(game.ReplicatedStorage.Shared.Signal) require(shared.X)`), main)
+	want = `Require → ReplicatedStorage.Shared.Signal  ` + filepath.Join(dir, "rs/Shared/Signal.luau") + `
   Field .Signal
     Field .Shared
       Field .ReplicatedStorage
@@ -158,7 +305,7 @@ Require ✗ unresolved
 	}
 }
 
-// writeFiles creates each file under a temp directory and returns it.
+// writeFiles makes each file in a temporary directory and returns the directory.
 func writeFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -176,21 +323,38 @@ func writeFiles(t *testing.T, files map[string]string) string {
 
 func TestResolvePath(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"main.luau":        "",
-		"foo.luau":         "",
-		"lib.lua":          "",
-		"pkg/init.luau":    "",
-		"pkg/a.luau":       "",
-		"both.luau":        "",
-		"both/init.luau":   "",
-		"mod.luau":         "",
-		"mod/child.luau":   "",
-		"empty/readme.txt": "",
+		"main.luau":              "",
+		"foo.luau":               "",
+		"lib.lua":                "",
+		"pkg/init.luau":          "",
+		"pkg/a.luau":             "",
+		"both.luau":              "",
+		"both/init.luau":         "",
+		"idx/index.luau":         "",
+		"idx/a.luau":             "",
+		"srv/index.server.luau":  "",
+		"srv/a.luau":             "",
+		"two/index.luau":         "",
+		"two/init.luau":          "",
+		"mod.luau":               "",
+		"mod/child.luau":         "",
+		"empty/readme.txt":       "",
+		"data.json":              "{}",
+		"Packages/sig.luau":      "",
+		"Packages/net/init.luau": "",
+		"sub/inner.luau":         "",
+		"sub/Local/x.luau":       "",
+		".luaurc": `{
+			// comments and trailing commas are allowed
+			"aliases": { "Pkg": "./Packages", "local": "./nowhere", /* both kinds */ },
+		}`,
+		"sub/.luaurc": `{"aliases": {"local": "./Local"}}`,
 	})
 	tests := []struct {
 		from string
 		req  string
-		want string // "" means unresolved
+		// "" means that the require is unresolved.
+		want string
 	}{
 		{"main.luau", "./foo", "foo.luau"},
 		{"main.luau", "./lib", "lib.lua"},
@@ -199,16 +363,39 @@ func TestResolvePath(t *testing.T) {
 		{"pkg/a.luau", "../foo", "foo.luau"},
 		{"pkg/a.luau", "./init", "pkg/init.luau"},
 
-		// In init.luau the module is the directory, so ./ means its siblings.
+		// In init.luau the module is the directory, so ./ refers to the items next to it.
 		{"pkg/init.luau", "./foo", "foo.luau"},
 		{"pkg/init.luau", "@self/a", "pkg/a.luau"},
 		{"mod.luau", "@self/child", "mod/child.luau"},
 
-		{"main.luau", "./both", ""}, // both.luau and both/init.luau
+		// In Verde, the script of a directory is index.luau.
+		{"main.luau", "./idx", "idx/index.luau"},
+		{"idx/index.luau", "./foo", "foo.luau"},
+		{"idx/index.luau", "@self/a", "idx/a.luau"},
+		{"srv/index.server.luau", "./foo", "foo.luau"},
+		{"srv/index.server.luau", "@self/a", "srv/a.luau"},
+		{"main.luau", "./two", ""},
+
+		// Both both.luau and both/init.luau exist.
+		{"main.luau", "./both", ""},
 		{"main.luau", "./missing", ""},
-		{"main.luau", "./empty", ""},  // a directory without init.luau
-		{"main.luau", "foo", ""},      // needs ./
-		{"main.luau", "@pkg/foo", ""}, // aliases need .luaurc
+		// A directory without init.luau.
+		{"main.luau", "./empty", ""},
+		// A plain name needs ./
+		{"main.luau", "foo", ""},
+		// A .json file is not a module.
+		{"main.luau", "./data", ""},
+
+		// Aliases come from the nearest .luaurc that has them.
+		// Alias names ignore case.
+		{"main.luau", "@pkg/sig", "Packages/sig.luau"},
+		{"pkg/a.luau", "@Pkg/net", "Packages/net/init.luau"},
+		// The alias comes from the parent directory.
+		{"sub/inner.luau", "@pkg/sig", "Packages/sig.luau"},
+		// sub/.luaurc has priority.
+		{"sub/inner.luau", "@local/x", "sub/Local/x.luau"},
+		{"main.luau", "@local/x", ""},
+		{"main.luau", "@missing/foo", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.from+" "+tt.req, func(t *testing.T) {
@@ -226,13 +413,15 @@ func TestResolvePath(t *testing.T) {
 
 func TestFollow(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"main.luau":     `local foo = require("./foo") local pkg = require("./pkg") require("./missing")`,
-		"foo.luau":      `require("./main") return 1`, // a cycle back to main
+		"main.luau": `local foo = require("./foo") local pkg = require("./pkg") require("./missing")`,
+		// A cycle back to main.
+		"foo.luau":      `require("./main") return 1`,
 		"pkg/init.luau": `return require("@self/a")`,
-		"pkg/a.luau":    `require("../foo") return {`, // a parse error
-		"unused.luau":   `return 1`,
+		// A parse error.
+		"pkg/a.luau":  `require("../foo") return {`,
+		"unused.luau": `return 1`,
 	})
-	files := (&Sourcemap{}).Follow(filepath.Join(dir, "main.luau"))
+	files := (&Project{}).Follow(filepath.Join(dir, "main.luau"))
 
 	var got []string
 	for _, f := range files {

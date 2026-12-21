@@ -5,57 +5,47 @@ import (
 	"slices"
 )
 
-// ---------------------------------------------------------------------------
-// Cloning
+// CloneBlock returns a deep copy of b.
+// The copy shares no nodes, slices or idents with b.
+// You can change the copy or b, and the other one stays the same.
 //
-// CloneBlock, CloneStmt and CloneExpr make deep copies. The copy shares no
-// nodes, slices or idents with the original, so either one can be rewritten
-// without touching the other.
-//
-// ident, if not nil, is called for every Ident that is copied, variable or
-// not, with the original and its copy. It may change the copy, e.g. to rename
-// it:
+// If ident is not nil, CloneBlock calls ident(orig, copy) for each Ident that it copies.
+// ident can change copy, for example to rename it:
 //
 //	CloneBlock(body, func(orig, copy *Ident) {
-//		if sym := info.Symbols[orig]; internal[sym] {
-//			copy.Name = names[sym]
-//		}
+//	    if sym := info.Symbols[orig]; internal[sym] {
+//	        copy.Name = names[sym]
+//	    }
 //	})
 //
-// Look things up by orig: a scope.Info only knows the original idents.
-// Non-variable idents (the .name in x.name, a:method, ...) aren't in
-// info.Symbols, so a lookup like the one above skips them.
-// ---------------------------------------------------------------------------
-
-// CloneBlock returns a deep copy of b.
+// Use orig for lookups, because a scope.Info knows only the original idents.
+// Names that are not variables, such as the name in x.name, are not in info.Symbols.
 func CloneBlock(b *Block, ident func(orig, copy *Ident)) *Block {
 	c := cloner{ident: ident}
 	return c.block(b)
 }
 
-// CloneStmt returns a deep copy of s.
+// CloneStmt returns a deep copy of s. See CloneBlock for ident.
 func CloneStmt(s Stmt, ident func(orig, copy *Ident)) Stmt {
 	c := cloner{ident: ident}
 	return c.stmt(s)
 }
 
-// CloneExpr returns a deep copy of e.
+// CloneExpr returns a deep copy of e. See CloneBlock for ident.
 func CloneExpr(e Expr, ident func(orig, copy *Ident)) Expr {
 	c := cloner{ident: ident}
 	return c.expr(e)
 }
 
+// cloner holds the ident callback for one clone operation.
 type cloner struct {
 	ident func(orig, copy *Ident)
 }
 
-// Each case copies the node by value, which takes care of Span, Op, Name and
-// the other plain fields, then replaces every pointer, interface and slice
-// field with a copy of its own.
-
+// expr copies e by value, and then replaces each pointer, interface and slice field with a copy.
+// A nil Expr must give an untyped nil and not a typed nil pointer.
+// If not, the checks "x != nil" on optional fields stop working.
 func (c *cloner) expr(e Expr) Expr {
-	// a nil Expr has to come back as an untyped nil, not a nil *Something,
-	// or `x != nil` checks on optional fields stop working
 	if e == nil {
 		return nil
 	}
@@ -128,7 +118,8 @@ func (c *cloner) expr(e Expr) Expr {
 		return &n
 	case *Interp:
 		n := *e
-		n.Parts = slices.Clone(e.Parts) // strings are immutable, the slice isn't
+		// The strings do not change, but the slice can change.
+		n.Parts = slices.Clone(e.Parts)
 		n.Exprs = cloneAll(e.Exprs, c.expr)
 		return &n
 	default:
@@ -136,6 +127,7 @@ func (c *cloner) expr(e Expr) Expr {
 	}
 }
 
+// stmt copies s in the same way that expr copies an expression.
 func (c *cloner) stmt(s Stmt) Stmt {
 	if s == nil {
 		return nil
@@ -189,14 +181,14 @@ func (c *cloner) stmt(s Stmt) Stmt {
 		n.Cond = c.expr(s.Cond)
 		n.Then = c.block(s.Then)
 		n.ElseIfs = cloneAll(s.ElseIfs, c.elseIf)
-		n.Else = c.block(s.Else) // nil if there's no else
+		n.Else = c.block(s.Else)
 		return &n
 	case *NumericFor:
 		n := *s
 		n.Var = c.binding(s.Var)
 		n.Start = c.expr(s.Start)
 		n.Stop = c.expr(s.Stop)
-		n.Step = c.expr(s.Step) // nil if omitted
+		n.Step = c.expr(s.Step)
 		n.Body = c.block(s.Body)
 		return &n
 	case *GenericFor:
@@ -220,9 +212,7 @@ func (c *cloner) stmt(s Stmt) Stmt {
 	}
 }
 
-// The support structs have concrete pointer types, so returning a nil one is
-// fine here.
-
+// block copies b. The support types are concrete pointers, so a nil result is safe.
 func (c *cloner) block(b *Block) *Block {
 	if b == nil {
 		return nil
@@ -232,7 +222,7 @@ func (c *cloner) block(b *Block) *Block {
 	return &n
 }
 
-// identNode copies id and hands both to the ident callback.
+// identNode copies id and gives the original and the copy to the ident callback.
 func (c *cloner) identNode(id *Ident) *Ident {
 	if id == nil {
 		return nil
@@ -287,8 +277,8 @@ func (c *cloner) tableItem(t *TableItem) *TableItem {
 		return nil
 	}
 	n := *t
-	n.Name = c.identNode(t.Name) // ItemNamed only
-	n.Key = c.expr(t.Key)        // ItemKeyed only
+	n.Name = c.identNode(t.Name)
+	n.Key = c.expr(t.Key)
 	n.Value = c.expr(t.Value)
 	return &n
 }
@@ -313,8 +303,8 @@ func (c *cloner) elseIfExpr(e *ElseIfExpr) *ElseIfExpr {
 	return &n
 }
 
-// cloneAll returns a new slice holding f of each element of s. A nil s stays
-// nil, so the copy compares equal to the original under reflect.DeepEqual.
+// cloneAll returns a new slice that holds f(x) for each x in s.
+// A nil s gives a nil result, so reflect.DeepEqual finds the copy equal to the original.
 func cloneAll[T any](s []T, f func(T) T) []T {
 	if s == nil {
 		return nil
